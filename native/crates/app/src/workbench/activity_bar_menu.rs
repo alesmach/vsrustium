@@ -411,12 +411,14 @@ impl Workbench {
             cx.stop_propagation();
             let before = workbench.drops_before(bar, id, window, cx);
             workbench.panel.bar_insert = None;
+            workbench.panel.delayed_drag_open = None;
             workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
         }))
         .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, window, cx| {
             cx.stop_propagation();
             let before = workbench.drops_before(bar, id, window, cx);
             workbench.panel.bar_insert = None;
+            workbench.panel.delayed_drag_open = None;
             workbench.drop_view_on_location(dragged.id, part, Some((id, before)), cx);
         }))
         .children(line)

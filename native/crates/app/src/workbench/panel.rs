@@ -655,8 +655,12 @@ impl Workbench {
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
         let bar = self.composite_bar(part);
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
-        // auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` share the room; the panel's hugs its tabs.
+        // auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` share the room beside the global
+        // actions (22px, 4px apart); the panel's hugs its tabs.
         let grows = part == Part::AuxiliaryBar;
+        let global_width = (actions.len() as f32 * 26. - 4.).max(0.);
+        let actions = self.pane_composite_actions(part, view_actions, actions, cx);
+        let actions = if grows { div().flex().flex_1().flex_basis(px(global_width)).child(actions) } else { actions };
         let tab_bar = self.action_bar(tabs_bar, false, div().h_full().flex().when(grows, |bar| bar.flex_1()).children(tabs), cx);
         div()
             .relative()
@@ -673,8 +677,7 @@ impl Workbench {
             .child(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
             .child(self.with_bar_end_drop(tabs_bar, tab_bar, part, cx))
-            .when(grows, |title| title.child(div().flex_1()))
-            .child(self.pane_composite_actions(part, view_actions, actions, cx))
+            .child(actions)
     }
 
     /// The active view's title actions, a separator (actionbar.css `.separator`) and the part's global actions.
