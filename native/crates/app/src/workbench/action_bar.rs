@@ -123,6 +123,19 @@ impl Workbench {
         self.action_bars.drawn.borrow()[bar].iter().find(|item| item.focus == focus).expect("an item the last frame drew").bounds
     }
 
+    /// The span of the bar's items the last frame drew.
+    pub(super) fn drawn_action_bar_extent(&self, bar: &'static str) -> Option<Bounds<Pixels>> {
+        let drawn = self.action_bars.drawn.borrow();
+        let items = drawn.get(bar)?;
+        Some(items.first()?.bounds.union(&items.last()?.bounds))
+    }
+
+    /// Whether `key` is the last item the last frame drew in the bar.
+    pub(super) fn drawn_action_bar_ends_with(&self, bar: &'static str, key: &str, cx: &App) -> bool {
+        let focus = self.action_bar_focus(bar, key, cx);
+        self.action_bars.drawn.borrow().get(bar).and_then(|items| items.last()).is_some_and(|item| item.focus == focus)
+    }
+
     /// The bar's items the last frame drew, in their order.
     #[cfg(test)]
     pub(super) fn drawn_action_bar_items(&self, bar: &'static str) -> Vec<FocusHandle> {

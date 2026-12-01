@@ -21,6 +21,8 @@ use super::view_locations::{is_generated_container, location_code};
 use crate::commands::Outcome;
 use crate::menus::MenuAction;
 
+/// The "..." item of a composite bar.
+pub(super) const OVERFLOW_ITEM: &str = "additionalComposites.action";
 /// paneCompositePart.ts `ACTIVE_PANEL_SETTINGS_KEY` of the panel and of the secondary side bar, in workspace storage.
 const ACTIVE_PANEL_KEY: &str = "workbench.panelpart.activepanelid";
 const ACTIVE_AUXILIARY_BAR_KEY: &str = "workbench.auxiliarybar.activepanelid";
@@ -89,6 +91,8 @@ pub(super) struct Panel {
     pub(super) delayed_drag_open: Option<(&'static str, gpui::Task<()>)>,
     /// The bar and item a drag can drop on, and whether before it: compositeBarActions.ts `updateFromDragging`.
     pub(super) bar_insert: Option<(&'static str, &'static str, bool)>,
+    /// The same for the line at a bar's end: leaving an item does not clear it.
+    pub(super) bar_end_insert: Option<(&'static str, &'static str, bool)>,
 }
 
 /// A part title's action bars (actionbar.ts), one tab stop each: the composite bar's tabs and the global actions.
@@ -468,7 +472,8 @@ impl Workbench {
             }
         }
         if !overflowing.is_empty() {
-            tabs.push(self.action_bar_item(tabs_bar, "additionalComposites.action", self.panel_overflow_action(part, overflowing, cx), cx).into_any_element());
+            let line = (self.panel.bar_end_insert == Some((tabs_bar, OVERFLOW_ITEM, false)) && cx.has_active_drag()).then(|| self.bar_insert_line(tabs_bar, part, false));
+            tabs.push(self.action_bar_item(tabs_bar, OVERFLOW_ITEM, self.panel_overflow_action(part, overflowing, cx), cx).children(line).into_any_element());
         }
         let drop_feedback = active.is_none() && self.panel.drop_target == Some(part);
         let (content, view_actions) = match active {
@@ -502,9 +507,9 @@ impl Workbench {
                 workbench.drop_view_on_location(dragged.id, part, None, cx);
             }));
         let Some(footer) = icon_bar else {
-            return card.child(self.with_bar_end_drop(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx)).child(content);
+            return card.child(self.with_bar_end_drop(title_bars(part)[0], self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx)).child(content);
         };
-        let strip = self.with_bar_end_drop(self.icon_composite_strip(part, tabs, footer, cx), part, cx);
+        let strip = self.with_bar_end_drop(title_bars(part)[0], self.icon_composite_strip(part, tabs, footer, cx), part, cx);
         let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
         let title = self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx);
         match footer {
@@ -929,7 +934,7 @@ impl Workbench {
         let bounds = self.composite_bar(part).overflow_bounds.clone();
         let foreground = self.foreground_or("panelTitle.inactiveForeground");
         div()
-            .id("additionalComposites.action")
+            .id(OVERFLOW_ITEM)
             .relative()
             .h_full()
             .px(px(3.))
@@ -937,7 +942,7 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .child(self.icon("ellipsis", 22., 16., foreground))
-            .child(self.action_hover("Additional Views", "additionalComposites.action", HoverOptions::instant()))
+            .child(self.action_hover("Additional Views", OVERFLOW_ITEM, HoverOptions::instant()))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener({
                 let (actions, bounds) = (actions.clone(), bounds.clone());
