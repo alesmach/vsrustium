@@ -779,27 +779,71 @@ fn a_drop_before_the_first_activity_item_goes_first(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers()[0].0), SCM_CONTAINER);
 }
 
-/// paneCompositePart.css `dragged-over-tail`: with overflowing tabs the line shows on the "..." item.
+/// panelpart.css: the panel's `.composite-bar-container` hugs its tabs, so the rest of the title shows no line.
 #[gpui::test]
-fn a_drag_past_overflowing_tabs_shows_the_tail_line_on_the_overflow_item(cx: &mut TestAppContext) {
+fn a_drag_over_the_panel_title_past_its_tabs_shows_no_line(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
     workbench.update(cx, |workbench, cx| workbench.open_panel_view(MARKERS_CONTAINER_ID, cx));
-    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(700.)));
     cx.run_until_parked();
-    workbench.read_with(cx, |workbench, cx| {
-        let last = workbench.action_bar_focus("panel-composite-bar", workbench.part_tabs(Part::Panel).last().unwrap().id, cx);
-        assert!(!workbench.drawn_action_bar_items("panel-composite-bar").contains(&last), "the last tab overflows");
-    });
     let title = cx.debug_bounds("pane-composite-title").unwrap();
     let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
     let end = title.right_center() - gpui::point(gpui::px(6.), gpui::px(0.));
     cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
-    let overflow = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("panel-composite-bar", "additionalComposites.action", cx));
+    assert!(cx.debug_bounds("bar-insert-after").is_none() && cx.debug_bounds("bar-insert-before").is_none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SEARCH_CONTAINER)), Part::Panel, "the part takes the drop");
+}
+
+/// paneCompositePart.css `dragged-over-tail`: with overflowing items the line shows on the "..." item.
+#[gpui::test]
+fn a_drag_past_overflowing_items_shows_the_tail_line_on_the_overflow_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        for id in [MARKERS_CONTAINER_ID, crate::workbench::output_view::OUTPUT_VIEW_ID, "workbench.panel.repl", crate::workbench::terminal_view::TERMINAL_VIEW_ID, SCM_CONTAINER, DEBUG_CONTAINER] {
+            workbench.drop_composite(id, Part::AuxiliaryBar, None, window, cx);
+        }
+        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(700.)));
+    cx.run_until_parked();
+    let overflow = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("auxiliarybar-composite-bar", "additionalComposites.action", cx));
+    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
+    let end = gpui::point(overflow.right() + gpui::px(4.), overflow.center().y);
+    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
     let line = cx.debug_bounds("bar-insert-after").expect("the tail line");
+    assert!(line.bottom() <= cx.debug_bounds("pane-composite-title").unwrap().top(), "the line is in the icon header");
     assert_eq!(line.right(), overflow.right() + gpui::px(1.));
     cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// compositeBar.ts `onDrop`: the end is the last of `visibleItems`, an unpinned one too; the line is on the last drawn item.
+#[gpui::test]
+fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let ids = |workbench: &Workbench| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let before = workbench.read_with(cx, |workbench, _| ids(workbench));
+    let [.., shown, hidden] = before[..] else { panic!("two items") };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("show.toggleCompositePinned", vec![json!(hidden)], window, cx)));
+    cx.run_until_parked();
+    let manage = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("global-activity", "manage", cx));
+    let last = cx.debug_bounds(shown).unwrap();
+    let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
+    let gap = gpui::point(last.center().x, (last.bottom() + manage.top()) / 2.);
+    cx.simulate_mouse_down(explorer, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(explorer + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(cx.debug_bounds("bar-insert-after").expect("the tail line").bottom(), last.bottom());
+    cx.simulate_mouse_up(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| ids(workbench)).last(), Some(&EXPLORER_CONTAINER));
 }
 
 /// compositeBar.ts `CompositeBarDndCallbacks.onDragOver`: past the items the line shows on the last one.

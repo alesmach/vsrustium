@@ -468,11 +468,10 @@ impl Workbench {
         cx.notify();
     }
 
-    /// compositeBar.ts `insertAtFront`: the pinned item at the bar's end nearest `pos`, and whether before it.
+    /// compositeBar.ts `onDrop`: the item (`visibleItems`, pinned or not) at the bar's end nearest `pos`, and whether before it.
     fn bar_end(&self, bar: &'static str, part: Part, pos: Point<Pixels>) -> Option<(&'static str, bool)> {
         let front = self.drawn_action_bar_extent(bar).is_some_and(|items| if bar == "activity" { pos.y < items.top() } else { pos.x < items.left() });
-        let unpinned = self.unpinned_containers(part);
-        let mut items = self.bar_items(part).into_iter().map(|(id, _)| id).filter(|id| !unpinned.iter().any(|other| other == id));
+        let mut items = self.bar_items(part).into_iter().map(|(id, _)| id);
         if front { items.next() } else { items.last() }.map(|id| (id, front))
     }
 
@@ -483,10 +482,13 @@ impl Workbench {
         if over_items { None } else { self.bar_end(bar, part, pos) }
     }
 
-    /// Sets or clears `bar`'s end line; the tail line is on the "..." item when the bar has one (`:last-of-type`).
-    fn track_bar_end(&mut self, bar: &'static str, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
-        let overflow = super::panel::OVERFLOW_ITEM;
-        let insert = target.map(|(id, before)| (bar, if !before && self.drawn_action_bar_ends_with(bar, overflow, cx) { overflow } else { id }, before));
+    /// Sets or clears `bar`'s end line, on its first or last drawn item (`:first-of-type`, `:last-of-type`).
+    fn track_bar_end(&mut self, bar: &'static str, part: Part, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+        let insert = target.and_then(|(_, before)| {
+            let drawn = self.drawn_action_bar_end(bar, before)?;
+            let mut items = self.bar_items(part).into_iter().map(|(id, _)| id).chain([super::panel::OVERFLOW_ITEM]);
+            items.find(|id| self.action_bar_focus(bar, id, cx) == drawn).map(|id| (bar, id, before))
+        });
         let shown = self.panel.bar_end_insert;
         if shown != insert && (insert.is_some() || shown.is_some_and(|(shown_bar, ..)| shown_bar == bar)) {
             self.panel.bar_end_insert = insert;
@@ -502,11 +504,11 @@ impl Workbench {
             let target = workbench
                 .bar_end_insert(bar_key, part, event.bounds, event.event.position)
                 .filter(|(target, _)| workbench.container_location(dragged) != part || dragged != composite_container(target));
-            workbench.track_bar_end(bar_key, target, cx);
+            workbench.track_bar_end(bar_key, part, target, cx);
         }))
         .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
             let target = workbench.bar_end_insert(bar_key, part, event.bounds, event.event.position).filter(|_| workbench.can_move_view(event.drag(cx).id));
-            workbench.track_bar_end(bar_key, target, cx);
+            workbench.track_bar_end(bar_key, part, target, cx);
         }))
         .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
             cx.stop_propagation();
