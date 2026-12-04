@@ -390,9 +390,10 @@ impl Workbench {
 
     /// compositeBarActions.ts `onDrop` on an item: the composite goes to the side where the insert line shows.
     pub(super) fn with_composite_drop(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
-        let shows = |&(insert_bar, insert_id, _): &(&str, &str, bool)| insert_bar == bar && insert_id == id && cx.has_active_drag();
-        let insert = self.panel.bar_end_insert.filter(shows).or_else(|| self.panel.bar_insert.filter(shows));
-        let line = insert.map(|(.., before)| self.bar_insert_line(bar, part, before));
+        let shows = |insert_bar: &str, insert_id: &str| insert_bar == bar && insert_id == id && cx.has_active_drag();
+        let end = self.panel.bar_end_insert.as_ref().filter(|(insert_bar, insert_id, _)| shows(insert_bar, insert_id)).map(|(.., before)| *before);
+        let insert = end.or_else(|| self.panel.bar_insert.filter(|(insert_bar, insert_id, _)| shows(insert_bar, insert_id)).map(|(.., before)| before));
+        let line = insert.map(|before| self.bar_insert_line(bar, part, before));
         item.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
             let over = event.bounds.contains(&event.event.position);
             workbench.track_delayed_drag_open(part, id, over, cx);
@@ -485,14 +486,10 @@ impl Workbench {
     }
 
     /// Sets or clears `bar`'s end line, on its first or last drawn item (`:first-of-type`, `:last-of-type`).
-    fn track_bar_end(&mut self, bar: &'static str, part: Part, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
-        let insert = target.and_then(|(_, before)| {
-            let drawn = self.drawn_action_bar_end(bar, before)?;
-            let mut items = self.bar_items(part).into_iter().map(|(id, _)| id).chain([super::panel::OVERFLOW_ITEM]);
-            items.find(|id| self.action_bar_focus(bar, id, cx) == drawn).map(|id| (bar, id, before))
-        });
-        let shown = self.panel.bar_end_insert;
-        if shown != insert && (insert.is_some() || shown.is_some_and(|(shown_bar, ..)| shown_bar == bar)) {
+    fn track_bar_end(&mut self, bar: &'static str, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+        let insert = target.and_then(|(_, before)| self.drawn_action_bar_end(bar, before).map(|key| (bar, key, before)));
+        let shown = &self.panel.bar_end_insert;
+        if *shown != insert && (insert.is_some() || shown.as_ref().is_some_and(|(shown_bar, ..)| *shown_bar == bar)) {
             self.panel.bar_end_insert = insert;
             cx.notify();
         }
@@ -506,11 +503,11 @@ impl Workbench {
             let target = workbench
                 .bar_end_insert(bar_key, part, event.bounds, event.event.position)
                 .filter(|(target, _)| workbench.container_location(dragged) != part || dragged != composite_container(target));
-            workbench.track_bar_end(bar_key, part, target, cx);
+            workbench.track_bar_end(bar_key, target, cx);
         }))
         .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
             let target = workbench.bar_end_insert(bar_key, part, event.bounds, event.event.position).filter(|_| workbench.can_move_view(event.drag(cx).id));
-            workbench.track_bar_end(bar_key, part, target, cx);
+            workbench.track_bar_end(bar_key, target, cx);
         }))
         .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
             cx.stop_propagation();

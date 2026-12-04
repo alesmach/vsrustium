@@ -130,11 +130,12 @@ impl Workbench {
         Some(items.first()?.bounds.union(&items.last()?.bounds))
     }
 
-    /// The first or last item the last frame drew in the bar.
-    pub(super) fn drawn_action_bar_end(&self, bar: &'static str, first: bool) -> Option<FocusHandle> {
+    /// The key of the first or last item the last frame drew in the bar.
+    pub(super) fn drawn_action_bar_end(&self, bar: &'static str, first: bool) -> Option<String> {
         let drawn = self.action_bars.drawn.borrow();
         let items = drawn.get(bar)?;
-        if first { items.first() } else { items.last() }.map(|item| item.focus.clone())
+        let focus = &if first { items.first() } else { items.last() }?.focus;
+        self.action_bars.handles.borrow().iter().find(|((handle_bar, _), handle)| *handle_bar == bar && *handle == focus).map(|((_, key), _)| key.clone())
     }
 
     /// The bar's items the last frame drew, in their order.
