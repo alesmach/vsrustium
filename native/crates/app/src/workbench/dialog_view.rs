@@ -21,9 +21,17 @@ const MIN_WIDTH: f32 = 450.;
 const BUTTONS_MARGIN_LEFT: f32 = 67.;
 
 pub struct DialogButton {
+    /// The caller's label, `&&` mnemonics included.
     pub label: String,
     /// `custom.buttonDetails`: a description under the button.
     pub detail: Option<String>,
+}
+
+impl DialogButton {
+    /// dialog.ts: `button.label = mnemonicButtonLabel(label, true)`, a custom button shows no mnemonic.
+    pub(super) fn shown_label(&self) -> String {
+        crate::menus::mnemonic_menu_label(&self.label)
+    }
 }
 
 /// dialog.ts `IDialogInputOptions`.
@@ -59,7 +67,7 @@ pub struct DialogResult {
 
 pub(super) struct ShownDialog {
     pub(super) dialog: CustomDialog,
-    checked: bool,
+    pub(super) checked: bool,
     /// The focused element of the inputs followed by the buttons.
     focused: usize,
     reply: oneshot::Sender<DialogResult>,
@@ -221,7 +229,7 @@ impl Workbench {
         let focused = self.focused_dialog_element(window);
         for index in button_order(dialog.buttons.len(), dialog.cancel) {
             let button = &dialog.buttons[index];
-            let label_width = text_width(&button.label, 12., FontStyle::Normal, window) + 18.;
+            let label_width = text_width(&button.shown_label(), 12., FontStyle::Normal, window) + 18.;
             let detail_width = button.detail.as_ref().map_or(0., |detail| text_width(detail, 11., FontStyle::Italic, window) + 40.);
             buttons_width += label_width.max(detail_width) + 8.;
             buttons = buttons.child(self.dialog_button(index, button, shown.inputs.len() + index == focused, cx));
@@ -347,14 +355,14 @@ impl Workbench {
             .border_color(self.theme.color("button.border").unwrap_or(gpui::transparent_black().into()))
             .hover(move |button| button.bg(hover_color))
             .whitespace_nowrap()
-            .child(button.label.clone());
+            .child(drawn_label(button));
         // button.css: the focus outline is 1px, offset 1px, around the text button only. It sits in 2px of the
         // button's 4px margin, so the ring and its gap are a 1px border and padding inside a 2px margin.
         let text_button = div().p(px(1.)).rounded(px(5.)).border_1().border_color(gpui::transparent_black()).when(focused, |ring| ring.border_color(self.color("focusBorder"))).child(text_button);
         div()
             .id(("dialog-button", index))
             .role(gpui::Role::Button)
-            .aria_label(button.label.clone())
+            .aria_label(button.shown_label())
             .m(px(2.))
             .flex()
             .flex_col()
@@ -476,6 +484,23 @@ mod tests {
         assert_eq!(super::button_order(3, None), [2, 1, 0]);
         assert_eq!(super::button_order(1, Some(0)), [0]);
     }
+
+    /// dialog.ts `mnemonicButtonLabel(label, true)`, labels.ts `/\(&&\w\)|&&/g`: a parenthesized mnemonic goes whole.
+    #[test]
+    fn custom_buttons_show_no_mnemonic() {
+        let shown = |label: &str| super::DialogButton { label: label.into(), detail: None }.shown_label();
+        assert_eq!(shown("&&Paste"), "Paste");
+        assert_eq!(shown("Open (&&O)"), "Open ");
+        assert_eq!(shown("Open (&&Ж)"), "Open (Ж)");
+        assert_eq!(shown("Tom & Jerry"), "Tom & Jerry");
+    }
+}
+
+/// The text drawn on a custom button, without mnemonics; it also names the text for `debug_bounds`, so a test sees
+/// what is drawn.
+fn drawn_label(button: &DialogButton) -> gpui::Div {
+    let label = button.shown_label();
+    div().debug_selector(|| format!("dialog-button-{label}")).child(label)
 }
 
 /// dialog.css: the error and warning codicons in the problems colors, every other icon in the info color.

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::oneshot;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
 use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
@@ -464,13 +465,19 @@ impl Workbench {
             }
             Outcome::done()
         });
-        self.commands.register("workbench.action.terminal.paste", |workbench, _, _, cx| {
-            let text = cx.read_from_clipboard().and_then(|item| item.text());
-            if let (Some(text), Some(instance)) = (text, workbench.terminal_view.active_instance_mut()) {
-                instance.paste(&text);
-            }
-            cx.notify();
-            Outcome::done()
+        // terminal.clipboard.contribution.ts: both commands return the paste's promise, settled once the prompt is
+        // answered.
+        self.commands.register("workbench.action.terminal.paste", |workbench, _, window, cx| match workbench.terminal_view.active_instance_id() {
+            Some(id) => workbench.paste_clipboard_into_terminal(id, window, cx),
+            None => Outcome::done(),
+        });
+        // terminal.clipboard.contribution.ts `pasteSelection`: Linux pastes the selection clipboard (Shift+Insert).
+        #[cfg(target_os = "linux")]
+        self.commands.register("workbench.action.terminal.pasteSelection", |workbench, _, window, cx| {
+            // An empty selection clipboard is the empty string, which `_paste` still pastes and focuses for.
+            let Some(id) = workbench.terminal_view.active_instance_id() else { return Outcome::done() };
+            let text = cx.read_from_primary().and_then(|item| item.text()).unwrap_or_default();
+            workbench.paste_into_terminal(id, text, window, cx)
         });
         self.commands.register("workbench.action.terminal.selectAll", |workbench, _, _, cx| {
             if let Some(instance) = workbench.terminal_view.active_instance_mut() {
@@ -1507,6 +1514,72 @@ impl Workbench {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
     }
 
+    /// terminal.clipboard.contribution.ts `paste`: the clipboard's text, else the path of the first resource copied to
+    /// it when that is a file, else the empty string, which `_paste` still focuses the terminal for.
+    fn paste_clipboard_into_terminal(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let mut text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        if text.is_empty()
+            && let Some(path) = crate::clipboard::first_file_resource()
+        {
+            text = path.to_string_lossy().into_owned();
+        }
+        self.paste_into_terminal(id, text, window, cx)
+    }
+
+    /// terminal.clipboard.contribution.ts `_paste`: `shouldPasteTerminalText` may ask first (Paste, Paste as one
+    /// line, Cancel, and "Do not ask me again" turning the warning to `never`), then the terminals take the focus and
+    /// terminal `id` gets the text. Pending until the prompt is answered, as `_paste` awaits it.
+    fn paste_into_terminal(&mut self, id: u32, text: String, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some(bracketed) = self.terminal_view.instance(id).map(|instance| instance.term.mode().contains(TermMode::BRACKETED_PASTE)) else { return Outcome::done() };
+        let ignore_bracketed = self.setting("terminal.integrated.ignoreBracketedPasteMode") == true;
+        let lines = match crate::terminal::check_paste(&text, bracketed, &self.setting("terminal.integrated.enableMultiLinePasteWarning")) {
+            crate::terminal::PasteCheck::Paste(text) => {
+                window.focus(&self.terminal_view.focus, cx);
+                if let Some(instance) = self.terminal_view.instance_mut(id) {
+                    instance.paste(&text, ignore_bracketed);
+                }
+                // terminalService.ts `onDidChangeActiveInstance`: a middle click made this terminal the active one.
+                self.sync_terminals_to_host();
+                cx.notify();
+                return Outcome::done();
+            }
+            crate::terminal::PasteCheck::Ask(lines) => lines,
+        };
+        let (message, detail) = crate::terminal::paste_prompt(&lines);
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, gpui::PromptLevel::Warning, &message, Some(&detail), &crate::terminal::PASTE_BUTTONS, Some("Do not ask me again"), cx);
+        let (done, pending) = oneshot::channel();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let text = match answer.await {
+                Ok((0, checked)) => Some((text, checked)),
+                Ok((1, checked)) => Some((lines.concat(), checked)),
+                _ => None,
+            };
+            if let Some((text, checked)) = text {
+                let _ = workbench.update_in(cx, |workbench, window, cx| {
+                    if checked {
+                        workbench.update_setting("terminal.integrated.enableMultiLinePasteWarning", json!("never"));
+                    }
+                    // `this._ctx.instance.focus()` makes the paste's terminal the active one again, should another have
+                    // become active during the prompt. Without a prompt the target already is the active terminal.
+                    if workbench.terminal_view.instance(id).is_some() {
+                        workbench.terminal_view.set_active(id);
+                    }
+                    window.focus(&workbench.terminal_view.focus, cx);
+                    let ignore_bracketed = workbench.setting("terminal.integrated.ignoreBracketedPasteMode") == true;
+                    if let Some(instance) = workbench.terminal_view.instance_mut(id) {
+                        instance.paste(&text, ignore_bracketed);
+                    }
+                    // mainThreadTerminalService.ts `$acceptActiveTerminalChanged` for the focused terminal.
+                    workbench.sync_terminals_to_host();
+                    cx.notify();
+                });
+            }
+            let _ = done.send(Ok(Value::Null));
+        })
+        .detach();
+        Outcome::Pending(pending)
+    }
+
     /// terminalActions.ts RunActiveFile: the active file's path, quoted for the shell, run in the active terminal.
     fn run_active_file_in_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((on_disk, path)) = self.editors.active().map(|editor| {
@@ -1737,30 +1810,28 @@ impl Workbench {
 
     /// terminalContextMenu.ts `openContextMenu` after `rightClickBehavior`: selectWord (the macOS default) selects
     /// the word under the pointer when nothing is selected, copyPaste copies a selection or pastes, paste pastes.
+    /// terminal.clipboard.contribution.ts `handleMouseEvent` and terminalInstance.ts `handleMouseEvent`: with Shift the
+    /// context menu opens instead of copyPaste, paste and nothing.
     #[allow(clippy::too_many_arguments)]
-    fn terminal_right_click(&mut self, id: u32, row: i32, column: usize, side: Side, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn terminal_right_click(&mut self, id: u32, row: i32, column: usize, side: Side, position: Point<Pixels>, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         let behavior = self.setting("terminal.integrated.rightClickBehavior");
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         let selection = instance.selection_text();
         match behavior.as_str().unwrap_or("selectWord") {
-            "copyPaste" | "paste" => {
+            "copyPaste" | "paste" if !shift => {
                 match selection.filter(|_| behavior == "copyPaste") {
                     Some(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         instance.term.clear_selection();
                     }
-                    None => {
-                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                            instance.paste(&text);
-                        }
-                    }
+                    None => drop(self.paste_clipboard_into_terminal(id, window, cx)),
                 }
                 self.sync_terminals_to_host();
                 cx.notify();
                 return;
             }
             "selectWord" if selection.is_none() => instance.start_selection(SelectionType::Semantic, row, column, side),
-            "nothing" => return,
+            "nothing" if !shift => return,
             _ => {}
         }
         self.sync_terminals_to_host();
@@ -1810,7 +1881,15 @@ impl Workbench {
             return;
         }
         if event.button == MouseButton::Right {
-            return self.terminal_right_click(id, row, column, side, event.position, window, cx);
+            return self.terminal_right_click(id, row, column, side, event.position, event.modifiers.shift, window, cx);
+        }
+        // terminal.clipboard.contribution.ts `handleMouseEvent`: `middleClickBehavior: paste` pastes the clipboard; the
+        // default only focuses the terminal (above).
+        if event.button == MouseButton::Middle {
+            if self.setting("terminal.integrated.middleClickBehavior") == "paste" {
+                drop(self.paste_clipboard_into_terminal(id, window, cx));
+            }
+            return;
         }
         let kind = match (event.button, event.click_count) {
             (MouseButton::Left, 2) => SelectionType::Semantic,

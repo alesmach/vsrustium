@@ -135,12 +135,6 @@ fn default_location(path: Option<&Path>) -> (Option<PathBuf>, Option<String>) {
     (directory, path.file_name().map(|name| name.to_string_lossy().into_owned()))
 }
 
-/// `mnemonicButtonLabel` on macOS: `&&` marks a mnemonic, which mac buttons do not show.
-#[cfg(target_os = "macos")]
-pub fn strip_mnemonic(label: &str) -> String {
-    label.replace("&&", "")
-}
-
 /// file_dialog_win.cc `ConvertFilters`: `(name, "*.ts;*.js")` per filter, `All Files (*.*)` when there is none.
 #[cfg(any(target_os = "windows", test))]
 fn filter_specs(filters: &[(String, Vec<String>)]) -> Vec<(String, String)> {

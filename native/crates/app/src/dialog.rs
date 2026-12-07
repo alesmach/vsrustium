@@ -177,7 +177,8 @@ fn begin_alert_sheet(ns_window: &NSWindow, level: PromptLevel, message: &str, de
         alert.setInformativeText(&NSString::from_str(detail));
     }
     for (index, title) in buttons.iter().enumerate() {
-        let button = alert.addButtonWithTitle(&NSString::from_str(title));
+        // dialogMainUtils.ts `massageMessageBoxOptions`: `mnemonicButtonLabel`, which on macOS drops the `&&`.
+        let button = alert.addButtonWithTitle(&NSString::from_str(&crate::menus::mnemonic_menu_label(title)));
         button.setTag(index as isize);
         if index == buttons.len() - 1 && index > 0 {
             button.setKeyEquivalent(&NSString::from_str("\u{1b}"));

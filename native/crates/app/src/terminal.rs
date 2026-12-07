@@ -571,9 +571,10 @@ impl TerminalInstance {
     }
 
     /// xterm.js `paste`: line breaks become carriage returns, wrapped in bracketed paste mode markers when the
-    /// process asked for them.
-    pub fn paste(&mut self, text: &str) {
-        let data = paste_data(text, self.term.mode().contains(TermMode::BRACKETED_PASTE));
+    /// process asked for them, unless `ignoreBracketedPasteMode` (Clipboard.ts `paste`: `bracketedPasteMode &&
+    /// ignoreBracketedPasteMode !== true`).
+    pub fn paste(&mut self, text: &str, ignore_bracketed_paste_mode: bool) {
+        let data = paste_data(text, self.term.mode().contains(TermMode::BRACKETED_PASTE) && !ignore_bracketed_paste_mode);
         self.input(&data);
     }
 
@@ -815,6 +816,85 @@ fn strip_sgr(text: &str) -> String {
 fn strip_prompt_escapes(text: &str) -> String {
     let non_printable = regex::Regex::new(r"\\\[.*?\\\]").unwrap();
     non_printable.replace_all(&crate::tasks::problem_collector::strip_ansi(text), "").into_owned()
+}
+
+/// terminalClipboard.ts `shouldPasteTerminalText` before its prompt: what to paste without asking, else the lines
+/// to ask about.
+#[derive(Debug, PartialEq)]
+pub enum PasteCheck {
+    Paste(String),
+    Ask(Vec<String>),
+}
+
+/// terminalClipboard.ts `shouldPasteTerminalText`: one line pastes; `terminal.integrated.enableMultiLinePasteWarning`
+/// `never` pastes; `auto` pastes in bracketed paste mode, and drops a trailing empty line so a copied command does
+/// not run; the rest asks. A boolean is the legacy form (`true` is `auto`), anything else is `auto`.
+pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> PasteCheck {
+    // `text.split(/\r?\n/)`: a CR goes only with the LF after it.
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let last = lines.len() - 1;
+    for line in &mut lines[..last] {
+        *line = line.strip_suffix('\r').unwrap_or(line);
+    }
+    if lines.len() == 1 {
+        return PasteCheck::Paste(text.to_owned());
+    }
+    let warning = match warning {
+        serde_json::Value::String(value) if value == "always" || value == "never" => value.as_str(),
+        serde_json::Value::Bool(false) => "never",
+        _ => "auto",
+    };
+    if warning == "never" {
+        return PasteCheck::Paste(text.to_owned());
+    }
+    if warning == "auto" {
+        if bracketed {
+            return PasteCheck::Paste(text.to_owned());
+        }
+        if lines.len() == 2 && lines[1].chars().all(crate::fuzzy_scorer::is_js_whitespace) {
+            return PasteCheck::Paste(lines[0].to_owned());
+        }
+    }
+    PasteCheck::Ask(lines.into_iter().map(str::to_owned).collect())
+}
+
+/// terminalClipboard.ts `shouldPasteTerminalText`'s buttons, with their `&&` mnemonics: Paste, Paste as one line,
+/// Cancel.
+pub const PASTE_BUTTONS: [&str; 3] = ["&&Paste", "Paste as &&one line", "Cancel"];
+
+/// terminalClipboard.ts `displayItemsCount`.
+const PASTE_PREVIEW_LINES: usize = 3;
+/// terminalClipboard.ts `maxPreviewLineLength`, in UTF-16 code units as `line.length` and `line.slice` count.
+const PASTE_PREVIEW_LINE_LENGTH: usize = 30;
+
+/// terminalClipboard.ts `shouldPasteTerminalText`'s prompt: its message and the preview of the first
+/// `PASTE_PREVIEW_LINES` lines, each cut at `PASTE_PREVIEW_LINE_LENGTH`.
+pub fn paste_prompt(lines: &[String]) -> (String, String) {
+    let mut detail = "Preview:".to_owned();
+    for line in lines.iter().take(PASTE_PREVIEW_LINES) {
+        detail.push('\n');
+        if line.encode_utf16().count() <= PASTE_PREVIEW_LINE_LENGTH {
+            detail.push_str(line);
+            continue;
+        }
+        let mut units = 0;
+        for c in line.chars() {
+            if units + c.len_utf16() > PASTE_PREVIEW_LINE_LENGTH {
+                // `slice` keeps the high surrogate of a pair it cuts, which draws as U+FFFD.
+                if units < PASTE_PREVIEW_LINE_LENGTH {
+                    detail.push('\u{fffd}');
+                }
+                break;
+            }
+            units += c.len_utf16();
+            detail.push(c);
+        }
+        detail.push('…');
+    }
+    if lines.len() > PASTE_PREVIEW_LINES {
+        detail.push_str("\n…");
+    }
+    (format!("Are you sure you want to paste {} lines of text into the terminal?", lines.len()), detail)
 }
 
 fn paste_data(text: &str, bracketed: bool) -> String {

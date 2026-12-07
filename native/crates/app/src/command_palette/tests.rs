@@ -245,3 +245,16 @@ fn contributed_command_messages() {
     let ids: Vec<_> = menu.iter().filter(|item| item.source.as_ref().is_some_and(|source| source.id == "test.commands")).map(|item| item.id.as_str()).collect();
     assert_eq!(ids, ["c.valid"]);
 }
+
+/// terminal.clipboard.contribution.ts registers Paste Selection, an f1 action, only on Linux: the palette lists it
+/// and the Keyboard Shortcuts editor names it.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_lists_paste_selection() {
+    let menu = menu(&[]);
+    let item = menu.iter().find(|item| item.id == "workbench.action.terminal.pasteSelection").expect("the palette lists Paste Selection");
+    assert_eq!(item.label(), "Terminal: Paste Selection into Active Terminal");
+    let paste = menu.iter().find(|item| item.id == "workbench.action.terminal.paste").unwrap();
+    assert_eq!((format!("{:?}", item.when), format!("{:?}", item.precondition)), (format!("{:?}", paste.when), format!("{:?}", paste.precondition)), "shown and enabled as Paste");
+    assert_eq!(reference_label("workbench.action.terminal.pasteSelection"), Some("Terminal: Paste Selection into Active Terminal"));
+}

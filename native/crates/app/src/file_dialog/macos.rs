@@ -14,7 +14,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::{NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSSavePanel, NSTextField, NSView};
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 
-use super::{FileDialog, FileDialogLock, default_location, strip_mnemonic};
+use super::{FileDialog, FileDialogLock, default_location};
 
 pub(super) fn show_open_dialog(mut dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<PathBuf>> {
     // "Ensure the path exists (if provided)".
@@ -85,7 +85,7 @@ fn setup(panel: &NSSavePanel, dialog: &FileDialog, mtm: MainThreadMarker) -> Opt
         panel.setTitle(Some(&NSString::from_str(title)));
     }
     if let Some(label) = &dialog.button_label {
-        panel.setPrompt(Some(&NSString::from_str(&strip_mnemonic(label))));
+        panel.setPrompt(Some(&NSString::from_str(&crate::menus::mnemonic_menu_label(label))));
     }
     let (directory, name) = default_location(dialog.default_path.as_deref());
     if let Some(directory) = directory {
