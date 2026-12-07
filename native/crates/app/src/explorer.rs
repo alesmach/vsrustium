@@ -167,7 +167,7 @@ impl FileTree {
     pub fn new(workspace: Workspace, settings: Arc<Mutex<Settings>>) -> Self {
         let mut expanded = HashSet::new();
         if workspace.file.is_some() {
-            expanded.extend(workspace.folders.iter().take(5).map(|folder| folder.path.clone()));
+            expanded.extend(workspace.folders.iter().take(5).map(|folder| folder.fs_path().to_path_buf()));
         }
         Self {
             workspace,
@@ -192,7 +192,7 @@ impl FileTree {
     /// `ExplorerView.storeTreeViewState` writes it.
     pub fn view_state(&self, scroll_top: f32) -> Value {
         let id = |path: &PathBuf| {
-            let root = self.workspace.folder_of(path).map_or(path.as_path(), |folder| folder.path.as_path());
+            let root = self.workspace.folder_of(path).map_or(path.as_path(), |folder| folder.fs_path());
             format!("{}::{}", uri_string("file", root), uri_string("file", path))
         };
         let rows = self.rows();
@@ -230,7 +230,7 @@ impl FileTree {
 
     /// Expands the folders above `path` and selects it, as `explorer.autoReveal` does for the active editor.
     pub fn reveal(&mut self, path: &Path) {
-        let Some(root) = self.workspace.folder_of(path).map(|folder| folder.path.clone()) else { return };
+        let Some(root) = self.workspace.folder_of(path).map(|folder| folder.fs_path().to_path_buf()) else { return };
         for folder in path.ancestors().skip(1).take_while(|folder| *folder != root) {
             self.expanded.insert(folder.to_path_buf());
         }
@@ -279,7 +279,7 @@ impl FileTree {
 
     /// explorerView.ts `collapseAll`: in a workspace with a root's child expanded, the expanded roots stay open.
     pub fn collapse_folders(&mut self) {
-        let open_roots: Vec<PathBuf> = self.workspace.folders.iter().map(|folder| folder.path.clone()).filter(|root| self.expanded.contains(root)).collect();
+        let open_roots: Vec<PathBuf> = self.workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).filter(|root| self.expanded.contains(root)).collect();
         let root_child_expanded = self.shows_roots() && self.expanded.iter().any(|path| path.parent().is_some_and(|parent| open_roots.iter().any(|root| root == parent)));
         self.collapse_all();
         if root_child_expanded {
@@ -413,7 +413,7 @@ impl FileTree {
 
     /// A workspace folder: the tree's root, a row only in a workspace.
     pub fn is_root(&self, path: &Path) -> bool {
-        self.workspace.folders.iter().any(|folder| folder.path == path)
+        self.workspace.folders.iter().any(|folder| folder.fs_path() == path)
     }
 
     /// explorerModel.ts `fetchChildren`: the error of a workspace root that `fileService.resolve` fails on, such as a
@@ -536,21 +536,21 @@ impl FileTree {
         if !self.shows_roots() {
             let folder = &self.workspace.folders[0];
             // explorerViewer.ts `getChildren`: a single folder that fails to resolve shows a file item of its own resource.
-            if self.root_error(&folder.path).is_some() {
-                rows.push(Row { path: folder.path.clone(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() });
+            if self.root_error(folder.fs_path()).is_some() {
+                rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() });
                 return rows;
             }
-            self.push_children(&folder.path, 1, &mut rows);
+            self.push_children(folder.fs_path(), 1, &mut rows);
             return rows;
         }
         for folder in &self.workspace.folders {
-            if self.is_filtered_out(&folder.path) {
+            if self.is_filtered_out(folder.fs_path()) {
                 continue;
             }
-            let expanded = self.expanded.contains(&folder.path);
-            rows.push(Row { path: folder.path.clone(), name: folder.name.clone(), depth: 1, is_dir: true, has_nests: false, expanded, is_new: false, compressed: Vec::new() });
+            let expanded = self.expanded.contains(folder.fs_path());
+            rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: true, has_nests: false, expanded, is_new: false, compressed: Vec::new() });
             if expanded {
-                self.push_children(&folder.path, 2, &mut rows);
+                self.push_children(folder.fs_path(), 2, &mut rows);
             }
         }
         rows
@@ -684,7 +684,7 @@ impl FileTree {
 
     /// `files.exclude` and `explorer.excludeGitIgnore` of the folder's workspace root (`FilesFilter.updateConfiguration`).
     fn filter_key(&self, folder: &Path) -> FilterKey {
-        let root = self.workspace.folders.iter().map(|root| &root.path).filter(|root| folder.starts_with(root)).max_by_key(|root| root.as_os_str().len()).expect("an Explorer folder is under a root");
+        let root = self.workspace.folders.iter().map(|root| root.fs_path()).filter(|root| folder.starts_with(root)).max_by_key(|root| root.as_os_str().len()).expect("an Explorer folder is under a root");
         let setting = |key| self.nesting_setting(root, key);
         FilterKey::new(root, folder, setting("files.exclude"), setting("explorer.excludeGitIgnore") == json!(true))
     }

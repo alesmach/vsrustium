@@ -66,7 +66,7 @@ pub fn tracked(settings: &Settings, file: &Path, size: u64) -> Option<Limits> {
         let expression = glob::parse_expression(exclude, glob::Options::default());
         let absolute = file.to_string_lossy();
         let folder = settings.workspace.as_ref().and_then(|workspace| workspace.folder_of(file));
-        let relative = folder.map(|folder| file.strip_prefix(&folder.path).expect("folder_of contains the file").to_string_lossy());
+        let relative = folder.map(|folder| file.strip_prefix(folder.fs_path()).expect("folder_of contains the file").to_string_lossy());
         if relative.as_ref().is_some_and(|relative| expression.matches(relative, None, None).is_some()) {
             return None;
         }

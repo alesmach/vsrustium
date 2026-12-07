@@ -217,7 +217,7 @@ impl Workbench {
 
     /// `getCwd` with `ignoreConfigurationCwd`: the workspace folder, else the home directory.
     fn terminal_cwd_without_setting(&self) -> PathBuf {
-        let root = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone());
+        let root = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf());
         root.unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")))
     }
 
@@ -259,7 +259,7 @@ impl Workbench {
         if launch.extension_pty {
             return;
         }
-        let folder_index = self.workspace().and_then(|workspace| workspace.folders.iter().position(|folder| launch.cwd.starts_with(&folder.path))).map(|index| index as u64);
+        let folder_index = self.workspace().and_then(|workspace| workspace.folders.iter().position(|folder| launch.cwd.starts_with(folder.fs_path()))).map(|index| index as u64);
         self.terminal_view.host.environment_collections.apply(&mut launch.env, folder_index);
         let enabled = self.setting("terminal.integrated.shellIntegration.enabled") == true;
         if !enabled || launch.is_feature_terminal {

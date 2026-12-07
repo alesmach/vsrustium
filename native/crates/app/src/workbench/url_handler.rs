@@ -338,7 +338,7 @@ mod tests {
         cx.cx.update(|cx| open_system_urls(vec![url], cx));
         cx.run_until_parked();
         let windows: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
-        let opened: Vec<Vec<PathBuf>> = windows.iter().filter(|other| **other != workbench).filter_map(|other| other.read_with(cx, |other, _| other.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()))).collect();
+        let opened: Vec<Vec<PathBuf>> = windows.iter().filter(|other| **other != workbench).filter_map(|other| other.read_with(cx, |other, _| other.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()))).collect();
         assert_eq!(opened, [["one", "two", "three"].map(|folder| fs_path_of(&dir.join(folder))).to_vec()]);
         std::fs::remove_dir_all(dir).unwrap();
     }

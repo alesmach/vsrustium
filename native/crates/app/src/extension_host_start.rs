@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use config::configuration::Overrides;
 use config::service::Settings;
-use config::workspace::Workspace;
+use config::workspace::{Workspace, WorkspaceFolder};
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use exthost::extension_management::WindowExtensions;
 use exthost::main_thread_configuration::MainThreadConfiguration;
@@ -212,12 +212,12 @@ fn run_extension_host(
     };
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
     let mut session = Session::new(host);
-    let folders: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
+    let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
     let mut watched = Vec::new();
-    for folder in &folders {
+    for folder in folders.iter().map(WorkspaceFolder::fs_path) {
         let excludes = settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(folder), ..Overrides::default() });
         let excludes: Vec<String> = excludes.as_ref().and_then(|excludes| excludes.as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
-        watched.push((folder.clone(), excludes));
+        watched.push((folder.to_path_buf(), excludes));
     }
     session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone()));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));

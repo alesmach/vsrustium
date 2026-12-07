@@ -252,7 +252,7 @@ impl Workbench {
         let names: std::collections::HashMap<String, String> = self.languages.sorted_names().into_iter().map(|(name, id)| (id.to_owned(), name.to_owned())).collect();
         let active_language = self.editors.active().map(|editor| editor.document().language_id.clone());
         let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
-        let folders: Vec<(String, PathBuf)> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.name.clone(), folder.path.clone())).collect()).unwrap_or_default();
+        let folders: Vec<(String, PathBuf)> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.name.clone(), folder.fs_path().to_path_buf())).collect()).unwrap_or_default();
         let workspace = self.workspace().cloned();
         let mut existing: Vec<(Item, ConfigurePick)> = Vec::new();
         let mut seen = std::collections::HashSet::new();

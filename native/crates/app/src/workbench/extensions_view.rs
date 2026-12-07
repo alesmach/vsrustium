@@ -1026,7 +1026,7 @@ impl Workbench {
         let settings = self.settings.lock().unwrap();
         let Some(workspace) = &settings.workspace else { return Vec::new() };
         let mut configs: Vec<_> = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).into_iter().collect();
-        configs.extend(workspace.folders.iter().map(|folder| recommendations::read_folder_config(&folder.path)));
+        configs.extend(workspace.folders.iter().map(|folder| recommendations::read_folder_config(folder.fs_path())));
         configs
     }
 

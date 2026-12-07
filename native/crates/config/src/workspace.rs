@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use crate::json::{self, ParseOptions};
+use crate::uri::Uri;
 
 /// `WORKSPACE_EXTENSION`.
 pub const WORKSPACE_EXTENSION: &str = "code-workspace";
@@ -21,10 +22,38 @@ pub struct Workspace {
     pub transient: bool,
 }
 
+/// workspace.ts `IWorkspaceFolder` (`WorkspaceFolder`): the folder's `uri` and its name. `fs_path` is `uri.fsPath`,
+/// kept as `URI` keeps `_fsPath`; a `file` folder keeps the path it was opened with, so the disk is read at exactly
+/// that path (no lossy UTF-8, drive letter or UNC rewrite).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceFolder {
-    pub path: PathBuf,
+    uri: Uri,
+    fs_path: PathBuf,
     pub name: String,
+}
+
+impl WorkspaceFolder {
+    /// A folder of any scheme, its `fs_path` the `fsPath` of `uri`.
+    pub fn new(uri: Uri, name: String) -> WorkspaceFolder {
+        WorkspaceFolder { fs_path: PathBuf::from(uri.fs_path()), uri, name }
+    }
+
+    /// A `file` folder at `path`: `URI.file(path)`. A path `URI.file` rejects (four leading slashes) keeps its folder,
+    /// as it opened before folders carried a URI, with the path as given for its `uri`.
+    pub fn file(path: PathBuf, name: String) -> WorkspaceFolder {
+        let lossy = path.to_string_lossy();
+        let uri = Uri::try_file(&lossy).unwrap_or_else(|_| Uri { scheme: "file".into(), path: lossy.into_owned(), ..Uri::default() });
+        WorkspaceFolder { uri, fs_path: path, name }
+    }
+
+    pub fn uri(&self) -> &Uri {
+        &self.uri
+    }
+
+    /// `uri.fsPath`: the folder on disk.
+    pub fn fs_path(&self) -> &Path {
+        &self.fs_path
+    }
 }
 
 impl Workspace {
@@ -39,7 +68,7 @@ impl Workspace {
 
     pub fn folder(path: PathBuf) -> Workspace {
         let name = path.file_name().map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()).into_owned();
-        Workspace { file: None, folders: vec![WorkspaceFolder { path, name }], transient: false }
+        Workspace { file: None, folders: vec![WorkspaceFolder::file(path, name)], transient: false }
     }
 
     /// A workspace file that cannot be read or parsed has no folders, as `WorkspaceConfigurationModelParser` leaves them.
@@ -57,8 +86,8 @@ impl Workspace {
         let resource = comparison_key(resource);
         self.folders
             .iter()
-            .filter(|folder| resource.starts_with(&comparison_key(&folder.path)))
-            .max_by_key(|folder| folder.path.components().count())
+            .filter(|folder| resource.starts_with(&comparison_key(folder.fs_path())))
+            .max_by_key(|folder| folder.fs_path().components().count())
     }
 
     /// `ILabelService.getWorkspaceLabel` (medium verbosity): the folder name, or the file name without the
@@ -103,11 +132,11 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
             (None, None) => None,
         };
         let Some(path) = path else { continue };
-        if folders.iter().any(|(folder, _)| comparison_key(&folder.path) == comparison_key(&path)) {
+        if folders.iter().any(|(folder, _)| comparison_key(folder.fs_path()) == comparison_key(&path)) {
             continue;
         }
         let name = name.map(str::to_owned).unwrap_or_else(|| path.file_name().map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()).into_owned());
-        folders.push((WorkspaceFolder { path, name }, configured.clone()));
+        folders.push((WorkspaceFolder::file(path, name), configured.clone()));
     }
     folders
 }
@@ -118,14 +147,14 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
 pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(PathBuf, Option<String>)], to_remove: &[PathBuf], index: Option<usize>) -> Option<Vec<Value>> {
     let current = stored_folders(configured, workspace_file);
     let removed = |path: &Path| to_remove.iter().any(|remove| comparison_key(remove) == comparison_key(path));
-    let mut entries: Vec<Value> = current.iter().filter(|(folder, _)| !removed(&folder.path)).map(|(_, entry)| entry.clone()).collect();
+    let mut entries: Vec<Value> = current.iter().filter(|(folder, _)| !removed(folder.fs_path())).map(|(_, entry)| entry.clone()).collect();
     let mut changed = entries.len() != current.len();
     let config_folder = workspace_file.parent().unwrap_or(Path::new("/"));
     let kept = to_workspace_folders(&entries, workspace_file);
     let mut added = Vec::new();
     for (path, name) in to_add {
         // A path that cannot be read is added, as the `stat` error is ignored.
-        if kept.iter().any(|folder| comparison_key(&folder.path) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
+        if kept.iter().any(|folder| comparison_key(folder.fs_path()) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
             continue;
         }
         added.push(stored_folder(path, false, name.as_deref(), config_folder));
@@ -167,7 +196,7 @@ pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> 
     for entry in &configured {
         let Some((folder, _)) = stored_folders(std::slice::from_ref(entry), source).into_iter().next() else { continue };
         let absolute = !from_untitled && entry["path"].as_str().is_none_or(|path| path.starts_with('/'));
-        rewritten.push(stored_folder(&folder.path, absolute, entry["name"].as_str(), target_folder));
+        rewritten.push(stored_folder(folder.fs_path(), absolute, entry["name"].as_str(), target_folder));
     }
     let options = crate::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
     let edits = crate::json_edit::set_property(content, &[json::Segment::Key("folders".into())], Some(&Value::Array(rewritten)), &options);
@@ -238,7 +267,7 @@ mod tests {
 
     fn folders(configured: Value) -> Vec<(String, String)> {
         let configured = configured.as_array().unwrap().clone();
-        to_workspace_folders(&configured, Path::new("/src/test.code-workspace")).into_iter().map(|folder| (folder.path.to_string_lossy().into_owned(), folder.name)).collect()
+        to_workspace_folders(&configured, Path::new("/src/test.code-workspace")).into_iter().map(|folder| (folder.fs_path().to_string_lossy().into_owned(), folder.name)).collect()
     }
 
     fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -276,14 +305,35 @@ mod tests {
 
     #[test]
     fn get_folder_returns_the_closest_folder() {
-        let folder = |path: &str| WorkspaceFolder { path: PathBuf::from(path), name: String::new() };
+        let folder = |path: &str| WorkspaceFolder::file(PathBuf::from(path), String::new());
         let workspace = Workspace { file: None, folders: vec![folder("/src/main"), folder("/src/code"), folder("/src/test")], transient: false };
-        assert_eq!(workspace.folder_of(Path::new("/src/test")).unwrap().path, Path::new("/src/test"));
-        assert_eq!(workspace.folder_of(Path::new("/src/test/a")).unwrap().path, Path::new("/src/test"));
-        assert_eq!(workspace.folder_of(Path::new("/src/main/a")).unwrap().path, Path::new("/src/main"));
+        assert_eq!(workspace.folder_of(Path::new("/src/test")).unwrap().fs_path(), Path::new("/src/test"));
+        assert_eq!(workspace.folder_of(Path::new("/src/test/a")).unwrap().fs_path(), Path::new("/src/test"));
+        assert_eq!(workspace.folder_of(Path::new("/src/main/a")).unwrap().fs_path(), Path::new("/src/main"));
         assert!(workspace.folder_of(Path::new("/src/mainly/a")).is_none());
         let nested = Workspace { file: None, folders: vec![folder("/src"), folder("/src/test")], transient: false };
-        assert_eq!(nested.folder_of(Path::new("/src/test/a")).unwrap().path, Path::new("/src/test"));
+        assert_eq!(nested.folder_of(Path::new("/src/test/a")).unwrap().fs_path(), Path::new("/src/test"));
+    }
+
+    #[test]
+    fn folders_carry_the_uri_of_their_path() {
+        let folder = &Workspace::folder(PathBuf::from("/src/a b")).folders[0];
+        assert_eq!((folder.uri().to_string(false), folder.fs_path()), ("file:///src/a%20b".to_owned(), Path::new("/src/a b")));
+        let configured = json!([{ "path": "./test" }, { "uri": "file:///a%20b/c" }]);
+        let uris: Vec<String> = to_workspace_folders(configured.as_array().unwrap(), Path::new("/src/test.code-workspace")).iter().map(|folder| folder.uri().to_string(false)).collect();
+        assert_eq!(uris, ["file:///src/test", "file:///a%20b/c"]);
+        // A `file` folder keeps the path it was opened with; `uri.fsPath` would lowercase the drive letter.
+        assert_eq!(Workspace::folder(PathBuf::from("/C:/Work")).folders[0].fs_path(), Path::new("/C:/Work"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let latin1 = PathBuf::from(std::ffi::OsStr::from_bytes(b"/src/caf\xe9"));
+            assert_eq!(Workspace::folder(latin1.clone()).folders[0].fs_path(), latin1, "a non-UTF-8 name is kept, not made lossy");
+        }
+        assert_eq!(folders(json!([{ "uri": "file://////tmp" }])), pairs(&[("////tmp", "tmp")]), "a uri entry URI.parse rejects still opens as its path");
+        assert_eq!(Workspace::folder(PathBuf::from("////tmp")).folders[0].fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
+        let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
+        assert_eq!((vfs.uri().scheme.as_str(), vfs.uri().authority.as_str(), vfs.fs_path()), ("vscode-vfs", "github", Path::new("/home/p")));
     }
 
     #[test]

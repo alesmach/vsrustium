@@ -338,7 +338,7 @@ impl Workbench {
     /// `resources` go into the include or exclude input of the Search view, or of a search editor by `search.mode`.
     fn search_with_folder(&mut self, resources: &[PathBuf], include: bool, window: &mut Window, cx: &mut Context<Self>) {
         let folders: Vec<PathBuf> = resources.iter().map(|path| if path.is_dir() { path.clone() } else { path.parent().unwrap_or(path).to_path_buf() }).collect();
-        let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.path.clone(), folder.name.clone())).collect();
+        let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone())).collect();
         let workspace_folders: Vec<WorkspaceFolder> = workspace_folders.iter().map(|(path, name)| WorkspaceFolder { path, name }).collect();
         let workspace = search_paths::Workspace { folders: &workspace_folders, single_folder: workspace_folders.len() == 1 && self.workspace().is_some_and(|workspace| workspace.file.is_none()), home: None };
         let folder_paths = search_paths::resolve_resources_for_search_includes(&folders, &workspace);
@@ -500,7 +500,7 @@ impl Workbench {
     }
 
     pub(super) fn search_folders(&self) -> Vec<PathBuf> {
-        self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.path.clone()).collect()
+        self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.fs_path().to_path_buf()).collect()
     }
 
     fn open_search_view(&mut self, cx: &mut Context<Self>) {
@@ -905,7 +905,7 @@ impl Workbench {
             "surroundingContext": config.context_lines,
             "isSmartCase": self.setting("search.smartCase"),
         });
-        let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.path.clone(), folder.name.clone())).collect();
+        let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone())).collect();
         let folders: Vec<WorkspaceFolder> = workspace_folders.iter().map(|(path, name)| WorkspaceFolder { path, name }).collect();
         let home = std::env::var("HOME").ok();
         let workspace = search_paths::Workspace { folders: &folders, single_folder: folders.len() == 1 && self.workspace().is_some_and(|workspace| workspace.file.is_none()), home: home.as_deref() };
@@ -928,7 +928,7 @@ impl Workbench {
     /// `getOpenEditorResults`: an open editor's model answers for its file, with or without matches; returns the
     /// paths the text search skips.
     pub(super) fn add_open_editor_matches(&self, query: &search::query::Query, only_open_editors: bool, result: &mut SearchResult) -> Vec<PathBuf> {
-        let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.path.clone(), folder.name.clone())).collect();
+        let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone())).collect();
         let content_pattern = query.content_pattern.as_ref().expect("a text query has a content pattern");
         let word_separators = self.setting(WORD_SEPARATORS.key).as_str().unwrap_or_default().to_string();
         let params = SearchParams { search_string: &content_pattern.pattern, is_regex: content_pattern.is_reg_exp, match_case: content_pattern.is_case_sensitive, word_separators: content_pattern.is_word_match.then_some(word_separators.as_str()) };

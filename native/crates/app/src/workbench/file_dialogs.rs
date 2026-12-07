@@ -49,10 +49,10 @@ impl Workbench {
     fn last_active_root(&self) -> Option<PathBuf> {
         let folders = &self.workspace()?.folders;
         if let [folder] = folders.as_slice() {
-            return Some(folder.path.clone());
+            return Some(folder.fs_path().to_path_buf());
         }
-        let in_folder = self.quick_access.editor_history.entries.iter().find_map(|entry| folders.iter().find(|folder| entry.starts_with(&folder.path)));
-        in_folder.or(folders.first()).map(|folder| folder.path.clone())
+        let in_folder = self.quick_access.editor_history.entries.iter().find_map(|entry| folders.iter().find(|folder| entry.starts_with(folder.fs_path())));
+        in_folder.or(folders.first()).map(|folder| folder.fs_path().to_path_buf())
     }
 
     /// `preferredHome`: an absolute `files.dialog.defaultPath` that exists, else the user home.

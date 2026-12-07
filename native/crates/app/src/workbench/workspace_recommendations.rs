@@ -35,7 +35,7 @@ impl Workbench {
             let Some(workspace) = workspace else { return Outcome::done() };
             match (&workspace.file, workspace.folders.first()) {
                 (Some(file), _) => workbench.open_workspace_file_recommendations(file.clone(), window, cx),
-                (None, Some(folder)) => workbench.open_extensions_file(&folder.path, window, cx),
+                (None, Some(folder)) => workbench.open_extensions_file(folder.fs_path(), window, cx),
                 (None, None) => Outcome::done(),
             }
         });
@@ -44,14 +44,14 @@ impl Workbench {
             let Some(workspace) = workspace else { return Outcome::done() };
             match workspace.folders.as_slice() {
                 [] => Outcome::done(),
-                [folder] => workbench.open_extensions_file(&folder.path, window, cx),
+                [folder] => workbench.open_extensions_file(folder.fs_path(), window, cx),
                 // `PICK_WORKSPACE_FOLDER_COMMAND_ID`.
                 folders => {
                     let items = folders
                         .iter()
                         .enumerate()
                         .map(|(handle, folder)| {
-                            let parent = folder.path.parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
+                            let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                             let description = (parent != folder.name).then_some(parent);
                             Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, pickable: true, ..Item::default() })
                         })
@@ -60,7 +60,7 @@ impl Workbench {
                     input.placeholder = Some("Select workspace folder".into());
                     input.match_on_description = true;
                     input.set_items(items);
-                    let id = workbench.quick_inputs.add(input, Owner::ExtensionsFolder(folders.iter().map(|folder| folder.path.clone()).collect()));
+                    let id = workbench.quick_inputs.add(input, Owner::ExtensionsFolder(folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()));
                     workbench.show_quick_input(id, window, cx);
                     workbench.flush_quick_input_events(window, cx);
                     Outcome::done()
@@ -213,13 +213,13 @@ impl Workbench {
         let Some(workspace) = self.settings.lock().unwrap().workspace.clone() else { return };
         let recommends = |config: &recommendations::ExtensionsConfig| config.recommendations.iter().flatten().any(|recommended| recommended.eq_ignore_ascii_case(&id));
         let workspace_recommended = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).is_some_and(|config| recommends(&config));
-        let recommended_folders: Vec<_> = workspace.folders.iter().filter(|folder| recommends(&recommendations::read_folder_config(&folder.path))).collect();
+        let recommended_folders: Vec<_> = workspace.folders.iter().filter(|folder| recommends(&recommendations::read_folder_config(folder.fs_path()))).collect();
         let add = !workspace_recommended && recommended_folders.is_empty();
         let (folders, workspace_file, placeholder) = match add {
             true => (workspace.folders.iter().collect(), workspace.file.clone(), "Add extension recommendation to"),
             false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), "Remove extension recommendation from"),
         };
-        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|folder| (folder_extensions_file(&folder.path), &[][..])).collect();
+        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|folder| (folder_extensions_file(folder.fs_path()), &[][..])).collect();
         targets.extend(workspace_file.map(|file| (file, &["extensions"][..])));
         if targets.len() == 1 {
             let (file, prefix) = &targets[0];

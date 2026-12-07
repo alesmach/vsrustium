@@ -38,7 +38,7 @@ impl Workbench {
         });
         // fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID: the selected roots, else the picker.
         self.commands.register("removeRootFolder", |workbench, args, window, cx| {
-            let folders: Vec<PathBuf> = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()).unwrap_or_default();
+            let folders: Vec<PathBuf> = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
             let selected = workbench.multi_selected_resources(&args, window);
             let roots: Vec<PathBuf> = selected.into_iter().filter(|path| folders.contains(path)).collect();
             match roots.is_empty() {
@@ -79,7 +79,7 @@ impl Workbench {
 
     /// `updateFolders(index, deleteCount, foldersToAdd)`.
     pub(crate) fn update_workspace_folders(&mut self, index: usize, delete_count: usize, to_add: Vec<FolderToAdd>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()).unwrap_or_default();
+        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
         let to_delete: Vec<PathBuf> = folders.iter().skip(index).take(delete_count).cloned().collect();
         let to_add: Vec<FolderToAdd> = to_add.into_iter().map(|(path, name)| (without_trailing_separator(path), name)).collect();
         match (to_add.is_empty(), to_delete.is_empty()) {
@@ -103,7 +103,7 @@ impl Workbench {
         if self.in_workspace() {
             return self.write_workspace_folders(&to_add, &[], index, window, cx);
         }
-        let current: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.path.clone(), None)).collect()).unwrap_or_default();
+        let current: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), None)).collect()).unwrap_or_default();
         let had = current.len();
         let mut folders = current;
         let at = index.unwrap_or(folders.len()).min(folders.len());
@@ -155,7 +155,7 @@ impl Workbench {
     pub(super) fn workspace_folders_changed(&mut self, change: &config::model::Change, before: Vec<config::indentation::CreationOptions>, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(workspace) = self.settings.lock().unwrap().workspace.clone() else { return };
         let Some(tree) = self.folder.as_mut() else { return };
-        let first_changed = tree.workspace.folders.first().map(|folder| &folder.path) != workspace.folders.first().map(|folder| &folder.path);
+        let first_changed = tree.workspace.folders.first().map(|folder| folder.fs_path()) != workspace.folders.first().map(|folder| folder.fs_path());
         tree.workspace = workspace.clone();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
@@ -199,7 +199,7 @@ impl Workbench {
     fn save_workspace_as(&mut self, target: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.workspace().and_then(|workspace| workspace.file.clone());
         let Some(current) = current else {
-            let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.path.clone(), None)).collect()).unwrap_or_default();
+            let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), None)).collect()).unwrap_or_default();
             return self.create_and_enter_workspace(folders, Some(target), window, cx);
         };
         if current == target {
@@ -321,7 +321,7 @@ impl Workbench {
     /// DuplicateWorkspaceInNewWindowAction: an untitled workspace with this window's folders and its workspace
     /// settings (`copyWorkspaceSettings`) opens in a new window.
     fn duplicate_workspace(&mut self, cx: &mut Context<Self>) {
-        let folders: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.path.clone(), Some(folder.name.clone()))).collect()).unwrap_or_default();
+        let folders: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), Some(folder.name.clone()))).collect()).unwrap_or_default();
         let user_data = cx.global::<crate::AppState>().user_data.clone();
         let file = match create_untitled_workspace(&user_data, &folders) {
             Ok(file) => file,
@@ -391,7 +391,7 @@ impl Workbench {
             return file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         }
         match workspace.and_then(|workspace| workspace.folders.first()) {
-            Some(folder) => format!("{}.{}", folder.path.file_name().unwrap_or_default().to_string_lossy(), WORKSPACE_FILTER.1),
+            Some(folder) => format!("{}.{}", folder.fs_path().file_name().unwrap_or_default().to_string_lossy(), WORKSPACE_FILTER.1),
             None => format!("workspace.{}", WORKSPACE_FILTER.1),
         }
     }
@@ -420,9 +420,9 @@ impl Workbench {
         let Some(workspace) = self.workspace().cloned().filter(|workspace| !workspace.folders.is_empty()) else { return };
         let mut entries = Vec::new();
         for (index, folder) in workspace.folders.iter().enumerate() {
-            let parent = folder.path.parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
+            let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
             let description = (parent != folder.name).then_some(parent);
-            entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, file_icon: Some(folder.path.clone()), root_folder_icon: true, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description, file_icon: Some(folder.fs_path().to_path_buf()), root_folder_icon: true, ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select workspace folder".into());
@@ -432,7 +432,7 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(index))) = picked.await else { return };
             let Some(folder) = index.as_u64().and_then(|index| workspace.folders.get(index as usize)) else { return };
-            let folder = folder.path.clone();
+            let folder = folder.fs_path().to_path_buf();
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.remove_workspace_folders(&[folder], window, cx));
         })
         .detach();
@@ -445,7 +445,7 @@ impl Workbench {
     /// `includesSingleFolderWorkspace`.
     fn includes_single_folder_workspace(&self, folders: &[PathBuf]) -> bool {
         match self.workspace().filter(|workspace| workspace.file.is_none()) {
-            Some(workspace) => folders.iter().any(|folder| same_path(folder, &workspace.folders[0].path)),
+            Some(workspace) => folders.iter().any(|folder| same_path(folder, workspace.folders[0].fs_path())),
             None => false,
         }
     }

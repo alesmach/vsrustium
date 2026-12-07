@@ -73,7 +73,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Watch a path | `files/src/watcher.rs::Watcher` |
 | Glob | `files/src/glob.rs::parse` |
 | Parse JSONC, or edit it and keep the comments | `config/src/json.rs::parse`, `config/src/json_edit.rs::set_property` |
-| URI | `app/src/uri.rs::Uri` |
+| URI | `config/src/uri.rs::Uri` |
 | Path label relative to the workspace | `app/src/quick_input.rs::path_label` |
 | Fuzzy match with highlight ranges | `app/src/filters.rs::matches_fuzzy`, `app/src/filters.rs::fuzzy_score` |
 | Diff of two texts | `diff/src/lib.rs::compute_diff` |

@@ -513,9 +513,9 @@ impl HostSync {
 
     /// mainThreadWorkspace.ts `_onDidChangeWorkspace`: the session's search folders, then `$acceptWorkspaceData`.
     pub fn send_workspace_data(&self, workspace: &config::workspace::Workspace) {
-        let folders: Vec<Value> = workspace.folders.iter().map(|folder| Value::String(folder.path.to_string_lossy().into_owned())).collect();
-        self.send("workbench", "setWorkspaceFolders", folders);
-        self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![exthost::session::workspace_data_of(workspace)]);
+        let data = exthost::session::workspace_data_of(workspace);
+        self.send("workbench", "setWorkspaceFolders", data["folders"].as_array().cloned().expect("workspace_data_of lists the folders"));
+        self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![data]);
     }
 
     /// `MessageType.Terminate`: the session thread tells the host to deactivate its extensions and exit.

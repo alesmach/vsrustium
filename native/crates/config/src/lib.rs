@@ -14,5 +14,6 @@ pub mod model;
 pub mod policy;
 pub mod registry;
 pub mod service;
+pub mod uri;
 pub mod variables;
 pub mod workspace;

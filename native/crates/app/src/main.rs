@@ -132,7 +132,7 @@ mod undo_redo;
 mod untitled;
 mod variables;
 mod webview;
-mod uri;
+use config::uri;
 mod user_data_profile;
 #[cfg(target_os = "windows")]
 mod win32;
@@ -510,7 +510,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let open_windows: Vec<Bounds<gpui::Pixels>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.update(cx, |_, window, _| window.bounds()).ok()).collect();
     let location = windows_state::WindowState {
         workspace: workspace.as_ref().and_then(|workspace| workspace.file.clone()),
-        folder: workspace.as_ref().filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].path.clone()),
+        folder: workspace.as_ref().filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].fs_path().to_path_buf()),
         backup_path: backup_folder.clone(),
         ui: None,
     };
@@ -834,13 +834,24 @@ fn add_recently_opened<'a>(shared: &mut storage::Storage, workspace: Option<&Wor
     if let Some(workspace) = workspace.filter(|workspace| !workspace.file.as_deref().is_some_and(config::workspace::is_untitled_workspace)) {
         opened.push(match &workspace.file {
             Some(file) => recently_opened::entry(recently_opened::Kind::Workspace, file, None),
-            None => recently_opened::entry(recently_opened::Kind::Folder, &workspace.folders[0].path, None),
+            // `IRecentFolder.folderUri`: the folder's `uri` as `URI.toString()`.
+            None => serde_json::json!({ "folderUri": workspace.folders[0].uri().to_string(false) }),
         });
     }
     opened.extend(files.map(|file| recently_opened::entry(recently_opened::Kind::File, file, None)));
     if !opened.is_empty() {
         recently_opened::add(shared, opened);
     }
+}
+
+/// A folder of another scheme is remembered by its URI (`IRecentFolder.folderUri`), not as a `file` URI of its path.
+#[test]
+fn a_folder_is_remembered_by_its_uri() {
+    let mut shared = storage::Storage::in_memory();
+    let uri = "vscode-vfs://github/home/p";
+    let folder = config::workspace::WorkspaceFolder::new(uri::Uri::parse(uri).unwrap(), "p".into());
+    add_recently_opened(&mut shared, Some(&Workspace { file: None, folders: vec![folder], transient: false }), std::iter::empty());
+    assert_eq!(recently_opened::load(&mut shared).workspaces, [serde_json::json!({ "folderUri": uri })]);
 }
 
 /// The APPLICATION_SHARED storage, `sharedStorage/state.vscdb` in `--shared-data-dir`, else in

@@ -262,7 +262,7 @@ impl Workbench {
     /// files under a folder whose name matches.
     fn explorer_find_queries(&self, pattern: &str, fuzzy: bool) -> Vec<(PathBuf, Query, Query)> {
         let segment = segment_match_pattern(&pattern.to_lowercase(), fuzzy);
-        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.path.clone()).collect();
+        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.fs_path().to_path_buf()).collect();
         let settings = self.settings.clone();
         let setting = |folder: &Path, key: &str| settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null);
         folders
@@ -295,7 +295,7 @@ impl Workbench {
         if result.filter_mode {
             let mut marked = HashSet::new();
             for path in &result.matches {
-                marked.extend(path.ancestors().take_while(|ancestor| tree.workspace.folders.iter().any(|folder| ancestor.starts_with(&folder.path))).map(Path::to_path_buf));
+                marked.extend(path.ancestors().take_while(|ancestor| tree.workspace.folders.iter().any(|folder| ancestor.starts_with(folder.fs_path()))).map(Path::to_path_buf));
             }
             tree.set_filter(marked, scroll_top);
         } else {

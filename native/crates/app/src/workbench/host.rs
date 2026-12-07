@@ -331,7 +331,7 @@ fn find_window_on_file(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>>
     let mut folder_window: Option<(WindowHandle<Workbench>, usize)> = None;
     for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
         let Some(workspace) = handle.read(cx).ok().and_then(|workbench| workbench.workspace()) else { continue };
-        let depth = workspace.folders.iter().filter(|folder| holds_file(&folder.path)).map(|folder| folder.path.as_os_str().len()).max();
+        let depth = workspace.folders.iter().filter(|folder| holds_file(folder.fs_path())).map(|folder| folder.fs_path().as_os_str().len()).max();
         match (&workspace.file, depth) {
             (_, None) => {}
             (Some(_), Some(_)) => return Some(handle),
@@ -362,7 +362,7 @@ pub(super) fn open_command_line_window(path: Option<PathBuf>, mut files: FilesTo
     }
     request.files = files;
     cx.defer(move |cx| {
-        let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].path.clone()));
+        let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].fs_path().to_path_buf()));
         let windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
         let existing = windows.filter(|_| location.is_some()).find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location() == location));
         match existing {

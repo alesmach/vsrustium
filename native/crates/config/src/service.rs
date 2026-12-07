@@ -116,7 +116,7 @@ impl Settings {
         let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
-        let folders: Vec<PathBuf> = settings.workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
+        let folders: Vec<PathBuf> = settings.workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf())).collect();
         settings.configuration.folders = folders.into_iter().map(|folder| (folder.clone(), settings.load_folder(&folder))).collect();
         settings.configuration.workspace = settings.load_workspace();
         settings.configuration.layers_changed();
@@ -163,7 +163,7 @@ impl Settings {
     /// layers read for `workspace`, a folder's with the scopes of its new workbench state.
     pub fn set_workspace(&mut self, workspace: Workspace) -> Change {
         let before = self.configuration.clone();
-        let folders: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
+        let folders: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect();
         self.workspace = Some(workspace);
         self.configuration.has_workspace = true;
         self.configuration.folders = folders.into_iter().map(|folder| (folder.clone(), self.load_folder(&folder))).collect();
@@ -187,7 +187,7 @@ impl Settings {
     fn set_workspace_folders(&mut self, folders: Vec<crate::workspace::WorkspaceFolder>) -> Change {
         let Some(workspace) = self.workspace.as_mut() else { return Change::default() };
         workspace.folders = folders;
-        let paths: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
+        let paths: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect();
         let mut old = std::mem::take(&mut self.configuration.folders);
         let mut changes: Vec<Change> = old.iter().filter(|(folder, _)| !paths.contains(folder)).map(|(_, model)| compare(Some(model), None)).collect();
         for path in paths {
@@ -449,7 +449,7 @@ impl Settings {
 
     /// The folder of `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds it.
     fn folder_of(&self, resource: Option<&Path>) -> Option<&Path> {
-        Some(self.workspace.as_ref()?.folder_of(resource?)?.path.as_path())
+        Some(self.workspace.as_ref()?.folder_of(resource?)?.fs_path())
     }
 
     /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.

@@ -911,7 +911,7 @@ pub fn path_label(path: &Path, workspace: Option<&Workspace>) -> String {
     if let Some(workspace) = workspace
         && let Some(folder) = workspace.folder_of(path)
     {
-        let relative = path.iter().skip(folder.path.iter().count()).collect::<PathBuf>().to_string_lossy().into_owned();
+        let relative = path.iter().skip(folder.fs_path().iter().count()).collect::<PathBuf>().to_string_lossy().into_owned();
         return match (workspace.folders.len() > 1, relative.is_empty()) {
             (false, _) => relative,
             (true, true) => folder.name.clone(),
@@ -942,7 +942,7 @@ fn normalize_drive_letter(path: &str) -> String {
 /// without the folder name and the `~`, each `/` (and `\` on Windows) written as `separator`.
 pub fn path_label_without_prefix(path: &Path, workspace: Option<&Workspace>, relative: bool, separator: &str) -> String {
     let label = match workspace.filter(|_| relative).and_then(|workspace| workspace.folder_of(path)) {
-        Some(folder) => path.iter().skip(folder.path.iter().count()).collect::<PathBuf>().to_string_lossy().into_owned(),
+        Some(folder) => path.iter().skip(folder.fs_path().iter().count()).collect::<PathBuf>().to_string_lossy().into_owned(),
         None => path.to_string_lossy().into_owned(),
     };
     label.replace(['/', std::path::MAIN_SEPARATOR], separator)

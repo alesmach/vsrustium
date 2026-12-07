@@ -88,7 +88,7 @@ impl Workbench {
 
     /// The path of the open folder, or of the `.code-workspace` file of a multi-root window.
     pub(super) fn workspace_location(&self) -> Option<PathBuf> {
-        self.workspace().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].path.clone()))
+        self.workspace().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].fs_path().to_path_buf()))
     }
 
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked

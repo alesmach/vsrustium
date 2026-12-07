@@ -160,7 +160,7 @@ impl Workbench {
     fn open_restored_walkthrough(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let stored = self.profile_storage.lock().unwrap().get(RESTORE_KEY).map(str::to_owned);
         let Some(restore) = stored.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return false };
-        let first_folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| crate::editor_history::file_uri_string(&folder.path));
+        let first_folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| crate::editor_history::file_uri_string(folder.fs_path()));
         let folder = restore["folder"].as_str().unwrap_or_default();
         if folder != EMPTY_WINDOW && Some(folder) != first_folder.as_deref() {
             return false;
@@ -175,7 +175,7 @@ impl Workbench {
 
     /// startupPage.ts `openReadme`: markdown readmes in the preview, others as editors, else the Welcome page.
     fn open_readme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()).unwrap_or_default();
+        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
         let mut readmes = Vec::new();
         for folder in folders {
             let mut names: Vec<String> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
@@ -388,7 +388,7 @@ impl Workbench {
     /// gettingStartedService.ts `isFeatured`: `checkGlobFileExists` over the folders, cancelled after 2 s. Upstream
     /// registers the walkthrough after the check; here it shows at once and ranks as featured when a file matches.
     fn check_walkthrough_featured(&mut self, id: String, globs: Vec<String>, cx: &mut Context<Self>) {
-        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.path.clone()).collect();
+        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.fs_path().to_path_buf()).collect();
         let settings = self.settings.clone();
         let query = search::query::file_query(&folders, &json!({ "includePattern": globs, "exists": true }), &|folder, key| {
             settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null)

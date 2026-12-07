@@ -39,9 +39,11 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(folder_names(cx), ["a", "B"]);
     let overrides = config::configuration::Overrides { resource: Some(&dir.join("b/x.txt")), ..Default::default() };
     assert_eq!(settings.lock().unwrap().get_value(Some("files.trimFinalNewlines"), &overrides), Some(json!(true)), "the added folder's settings apply");
-    let sent: Vec<_> = messages.try_iter().filter(|message| message.method == "$acceptWorkspaceData").collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].args[0]["folders"][1]["name"], "B");
+    let sent: Vec<_> = messages.try_iter().filter(|message| matches!(message.method, "$acceptWorkspaceData" | "setWorkspaceFolders")).collect();
+    let [search_folders, data] = &sent[..] else { panic!("one folder update for the session, one for the host: {}", sent.len()) };
+    assert_eq!(data.args[0]["folders"][1]["name"], "B");
+    let delivered: Vec<_> = search_folders.args.iter().filter_map(exthost::session::folder_of_data).collect();
+    assert_eq!(delivered, workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.clone()), "the session's search folders are the workspace's");
 
     let removed = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), window, cx));
     assert_eq!(removed, Ok(()));
@@ -100,7 +102,7 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     cx.run_until_parked();
     let (file, folders, title) = workbench.read_with(cx, |workbench, _| {
         let workspace = workbench.workspace().unwrap();
-        (workspace.file.clone(), workspace.folders.iter().map(|folder| folder.path.clone()).collect::<Vec<_>>(), workbench.window_title())
+        (workspace.file.clone(), workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect::<Vec<_>>(), workbench.window_title())
     });
     let untitled = file.expect("the window entered a workspace");
     assert!(untitled.starts_with(user_data.join("Workspaces")), "{}", untitled.display());

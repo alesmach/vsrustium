@@ -10,7 +10,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use config::configuration::Configuration;
 use config::registry::Registry;
-use config::workspace::Workspace;
+use config::uri::Uri;
+use config::workspace::{Workspace, WorkspaceFolder};
 use serde_json::{Value, json};
 
 use crate::console::format_console_entry;
@@ -105,16 +106,38 @@ fn workspace_identity(workspace: &Workspace) -> Value {
 /// `IWorkspaceData` of mainThreadWorkspace.ts `getWorkspaceData` after a folder change.
 pub fn workspace_data_of(workspace: &Workspace) -> Value {
     let mut data = workspace_identity(workspace);
-    let folders: Vec<Value> = workspace.folders.iter().enumerate().map(|(index, folder)| json!({ "uri": file_uri(&folder.path), "name": folder.name, "index": index })).collect();
-    data["folders"] = json!(folders);
+    data["folders"] = folders_data(workspace);
     data
 }
 
 pub fn workspace_data(init: &Value, workspace: &Workspace) -> Value {
     let mut data = init["workspace"].clone();
-    let folders: Vec<Value> = workspace.folders.iter().enumerate().map(|(index, folder)| json!({ "uri": file_uri(&folder.path), "name": folder.name, "index": index })).collect();
-    data["folders"] = json!(folders);
+    data["folders"] = folders_data(workspace);
     data
+}
+
+/// `IWorkspaceData.folders`: each folder's `uri`, `name` and `index` (mainThreadWorkspace.ts `getWorkspaceData`).
+fn folders_data(workspace: &Workspace) -> Value {
+    let folders: Vec<Value> = workspace.folders.iter().enumerate().map(|(index, folder)| {
+        // The `UriComponents` of the folder's `uri`. A `file` folder's path is its fs path as opened (`scan::file_uri`),
+        // what the host got before folders carried a URI; another scheme's components are the URI's.
+        let uri = match folder.uri().scheme.as_str() {
+            "file" => file_uri(folder.fs_path()),
+            _ => folder.uri().to_json(),
+        };
+        json!({ "uri": uri, "name": folder.name, "index": index })
+    }).collect();
+    json!(folders)
+}
+
+/// The folder of a `folders_data` entry read back: a `file` folder at exactly the path it was sent with.
+pub fn folder_of_data(data: &Value) -> Option<WorkspaceFolder> {
+    let uri = &data["uri"];
+    let name = data["name"].as_str().unwrap_or_default().to_owned();
+    match uri["scheme"].as_str()? {
+        "file" => Some(WorkspaceFolder::file(PathBuf::from(uri["path"].as_str()?), name)),
+        _ => Some(WorkspaceFolder::new(Uri::from_json(uri).ok()?, name)),
+    }
 }
 
 /// `getWorkspaceIdentifier` for a workspace file: MD5 of the lowercased path (macOS is not Linux).
@@ -126,7 +149,7 @@ pub fn workspace_id(workspace: &Workspace) -> String {
         let digest = md5::Md5::new().chain_update(file.to_string_lossy().to_lowercase().as_bytes()).finalize();
         return digest.iter().map(|byte| format!("{byte:02x}")).collect();
     }
-    let folder = &workspace.folders[0].path;
+    let folder = workspace.folders[0].fs_path();
     let birth_time = std::fs::metadata(folder).and_then(|metadata| metadata.created()).ok();
     let millis = birth_time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_millis().to_string());
     let digest = md5::Md5::new().chain_update(folder.to_string_lossy().as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
@@ -328,7 +351,7 @@ impl Session {
             let Some(file_name_or_glob) = event.strip_prefix("workspaceContains:") else { continue };
             if file_name_or_glob.contains(['*', '?']) {
                 globs.push(file_name_or_glob.to_owned());
-            } else if workspace.folders().iter().any(|folder| folder.join(file_name_or_glob).exists()) {
+            } else if workspace.file_folders().iter().any(|folder| folder.join(file_name_or_glob).exists()) {
                 return Some(event.clone());
             }
         }
@@ -903,7 +926,37 @@ mod tests {
         assert_eq!(data["folders"][1]["name"], "Second");
         assert_eq!(data["folders"][1]["index"], 1);
         assert_eq!(data["folders"][0]["uri"], file_uri(&file.parent().unwrap().join("a")));
+        let folders: Vec<WorkspaceFolder> = data["folders"].as_array().unwrap().iter().filter_map(folder_of_data).collect();
+        assert_eq!(folders, workspace.folders, "the folders read back from their data are the workspace's");
+        let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
+        let vfs_workspace = Workspace { file: None, folders: vec![vfs.clone()], transient: false };
+        for data in [workspace_data(&init, &vfs_workspace), workspace_data_of(&vfs_workspace)] {
+            assert_eq!(data["folders"][0]["uri"], vfs.uri().to_json(), "a folder of another scheme goes with its components");
+            assert_eq!(folder_of_data(&data["folders"][0]), Some(vfs.clone()));
+        }
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// workspaceContains.ts: an added extension activates on a file of a `file` folder, not on one at the same path
+    /// of a folder of another scheme.
+    #[test]
+    fn workspace_contains_looks_in_file_folders_only() {
+        let dir = std::env::temp_dir().join(format!("session-contains-{}", std::process::id()));
+        let (vfs_root, local_root) = (dir.join("vfs"), dir.join("local"));
+        std::fs::create_dir_all(&vfs_root).unwrap();
+        std::fs::create_dir_all(&local_root).unwrap();
+        std::fs::write(vfs_root.join("marker.json"), "{}").unwrap();
+        let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&vfs_root.to_string_lossy()).path, "", "").unwrap();
+        let folders = vec![WorkspaceFolder::new(vfs, "vfs".into()), WorkspaceFolder::file(local_root.clone(), "local".into())];
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        let (host, _peer) = ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.workspace = Some(crate::main_thread_workspace::MainThreadWorkspace::new(folders, settings, Path::new("/app"), crate::Inbox::default().waker()));
+        let extension = ScannedExtension { id: "pub.marker".into(), location: dir.clone(), description: json!({ "main": "./out/extension.js", "activationEvents": ["workspaceContains:marker.json"] }) };
+        assert_eq!(session.activation_event_of_added(&extension), None, "the vscode-vfs folder's path is not searched on this disk");
+        std::fs::write(local_root.join("marker.json"), "{}").unwrap();
+        assert_eq!(session.activation_event_of_added(&extension).as_deref(), Some("workspaceContains:marker.json"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The workbench answers only once its queued host call went out (a debug memory read's `readMemory`), so the

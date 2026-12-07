@@ -460,7 +460,7 @@ impl Workbench {
     }
 
     pub(crate) fn workspace_folders(&self) -> Vec<PathBuf> {
-        self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()).unwrap_or_default()
+        self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default()
     }
 
     /// rawDebugSession.ts `send`: a request to the session's adapter; the answer is its body or the adapter's error.
