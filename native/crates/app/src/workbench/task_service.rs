@@ -330,7 +330,6 @@ impl Workbench {
     }
 
     pub(super) fn task_context(&self, context: &mut HashMap<String, Value>) {
-        // taskService.ts `TaskCommandsRegistered`, set by abstractTaskService.ts `_registerCommands`.
         context.insert("taskCommandsRegistered".into(), Value::Bool(self.tasks.commands_registered));
         for (key, supported) in ["customExecutionSupported", "shellExecutionSupported", "processExecutionSupported"].into_iter().zip(self.tasks.supported_executions) {
             if let Some(supported) = supported {
