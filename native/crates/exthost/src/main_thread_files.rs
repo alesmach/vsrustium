@@ -616,17 +616,29 @@ mod tests {
 
     /// workspaceWatcher.ts `onDidWatchError`: a workspace folder the watcher refuses leaves the session running and
     /// reaches the workbench's `onDidWatchError`.
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_watched_does_not_end_the_session() {
+        use std::os::unix::fs::PermissionsExt;
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
         let watched = std::env::temp_dir().join(format!("watch-error-{}", std::process::id()));
+        let denied = std::env::temp_dir().join(format!("watch-error-denied-{}", std::process::id()));
         std::fs::create_dir_all(&watched).unwrap();
-        // A missing folder is polled until it exists (files::watcher `poll_suspended`); a NUL byte is refused.
-        let folders = [(PathBuf::from("/nonexistent/fol\0der"), Vec::new()), (watched.clone(), Vec::new())];
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A path it cannot stat (a NUL byte) or a missing one is suspended without an error (parcelWatcher.ts
+        // `isPathValid`); inotify refuses a folder without read permission.
+        let folders = [(PathBuf::from("/nonexistent/fol\0der"), Vec::new()), (denied.clone(), Vec::new()), (watched.clone(), Vec::new())];
         let (errors, reported) = channel();
         let on_error: OnError = Arc::new(move |error: &_| errors.send(error.to_string()).unwrap());
         let mut main_thread = MainThreadFiles::new(&folders, &[], settings, crate::Inbox::default().waker(), on_error);
-        assert_eq!(reported.try_iter().count(), 1);
+        let readable = std::fs::read_dir(&denied).is_ok();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir(&denied).unwrap();
+        // The refused folder reaches the workbench's `onDidWatchError` (FSEvents, and root, watch it).
+        if cfg!(target_os = "linux") && !readable {
+            assert_eq!(reported.try_iter().count(), 1);
+        }
         // The folder after the refused one is still watched.
         let file = watched.join("a.txt");
         let mut seen = false;
