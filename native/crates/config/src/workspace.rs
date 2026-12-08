@@ -41,9 +41,7 @@ impl WorkspaceFolder {
     /// A `file` folder at `path`: `URI.file(path)`. A path `URI.file` rejects (four leading slashes) keeps its folder,
     /// as it opened before folders carried a URI, with the path as given for its `uri`.
     pub fn file(path: PathBuf, name: String) -> WorkspaceFolder {
-        let lossy = path.to_string_lossy();
-        let uri = Uri::try_file(&lossy).unwrap_or_else(|_| Uri { scheme: "file".into(), path: lossy.into_owned(), ..Uri::default() });
-        WorkspaceFolder { uri, fs_path: path, name }
+        WorkspaceFolder { uri: Uri::file_or_given(&path.to_string_lossy()), fs_path: path, name }
     }
 
     pub fn uri(&self) -> &Uri {
@@ -70,6 +68,17 @@ impl Workspace {
             true => Workspace::from_file(path),
             false => Workspace::folder(path),
         }
+    }
+
+    /// windowsMainService.ts `resolveOpenable` of a folder URI: a `file` one as `open` takes its path, a folder of
+    /// another scheme as it is (`doResolveRemoteOpenable`: no disk check), named by `basenameOrAuthority`
+    /// (workspace.ts `toWorkspaceFolder`).
+    pub fn open_uri(uri: Uri) -> Workspace {
+        if uri.scheme == "file" {
+            return Workspace::open(PathBuf::from(uri.fs_path()));
+        }
+        let name = uri.basename_or_authority().to_owned();
+        Workspace { file: None, folders: vec![WorkspaceFolder::new(uri, name)], transient: false }
     }
 
     pub fn folder(path: PathBuf) -> Workspace {
@@ -362,6 +371,19 @@ mod tests {
         );
         assert_eq!(updated_folders(configured, file, &[add("/nonexistent/src", None)], &[], Some(9)).unwrap().last(), Some(&json!({ "path": "." })));
         assert_eq!(updated_folders(&configured[..2], file, &[add("/nonexistent/src/a", None)], &[], None), None, "a folder already there is not added");
+    }
+
+    /// windowsMainService.ts `resolveOpenable`: a `file` folder opens at its path, one of another scheme keeps its
+    /// URI and takes `basenameOrAuthority` as its name.
+    #[test]
+    fn a_folder_uri_opens_as_its_scheme_resolves_it() {
+        let path = PathBuf::from(Uri::file(&std::env::temp_dir().join("vsrustium-open-uri").to_string_lossy()).fs_path());
+        let local = Uri::file(&path.to_string_lossy());
+        assert_eq!(Workspace::open_uri(local), Workspace::folder(path.clone()));
+        let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&path.to_string_lossy()).path, "", "").unwrap();
+        let opened = Workspace::open_uri(vfs.clone());
+        assert_eq!((opened.file, opened.folders[0].uri(), opened.folders[0].name.as_str(), opened.folders[0].local_path()), (None, &vfs, "vsrustium-open-uri", None));
+        assert_eq!(Workspace::open_uri(Uri::parse("vscode-vfs://github/").unwrap()).folders[0].name, "github", "no basename: the authority");
     }
 
     #[test]

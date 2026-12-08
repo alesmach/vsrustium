@@ -37,8 +37,8 @@ impl gpui::Global for RelaunchesInFlight {}
 impl Workbench {
     pub(super) fn register_host_commands(&mut self) {
         self.commands.register("workbench.action.reloadWindow", |workbench, _, window, cx| {
-            let folder = workbench.workspace_location();
-            workbench.relaunch(ShutdownReason::Reload, folder, FilesToOpen::default(), window, cx)
+            let workspace = workbench.workspace().cloned();
+            workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
         });
         // windowActions.ts `NewWindowAction` (Shift+Cmd+N): an empty window.
         self.commands.register("workbench.action.newWindow", |_, _, _, cx| {
@@ -105,19 +105,19 @@ impl Workbench {
     }
 
     /// `reload` and opening a workspace in this window: after the shutdown vetoes this window closes, and once its
-    /// session let go of the workspace storage a window opens on `folder` (a folder or workspace file) in the same
-    /// place, as the reference renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded
-    /// empty window keeps its backups.
-    pub(super) fn relaunch(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.relaunch_with(reason, folder, files, &OpenConfig::default(), window, cx)
+    /// session let go of the workspace storage a window opens on `workspace` in the same place, as the reference
+    /// renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded empty window keeps its
+    /// backups.
+    pub(super) fn relaunch(&mut self, reason: ShutdownReason, workspace: Option<config::workspace::Workspace>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.relaunch_with(reason, workspace, files, &OpenConfig::default(), window, cx)
     }
 
     /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
-    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, workspace: Option<config::workspace::Workspace>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
-            let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && folder.is_none());
+            let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && workspace.is_none());
             // A reload keeps the window's command line profile, or its transient one; another folder in this window
             // resolves its own.
             let transient = workbench.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| current.is_transient);
@@ -133,7 +133,9 @@ impl Workbench {
                 true => (workbench.development.clone(), workbench.extension_host_debug.clone()),
                 false => Default::default(),
             };
-            let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
+            // windowImpl.ts `reload` resolves `config.workspace` after the vetoes: a workspace file saved by one counts.
+            let workspace = workspace.as_ref().map(|workspace| workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::from_file));
+            let request = WindowRequest { workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
@@ -313,7 +315,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         match last_active.filter(|_| reuse) {
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
-                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(path), files, window, cx)));
+                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(config::workspace::Workspace::open(path)), files, window, cx)));
             }
             None => open_command_line_window(Some(path), files.take().unwrap_or_default(), profile.clone(), cx),
         }
@@ -331,14 +333,15 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
 }
 
 /// windowsFinder.ts `findWindowOnFile`: the first workspace window with a folder that holds the file, else the single
-/// folder window nearest above it. Paths compare ignoring case (`extUriBiasedIgnorePathCase` on macOS).
+/// folder window nearest above it. Paths compare ignoring case (`extUriBiasedIgnorePathCase` on macOS). A local file is
+/// never inside a folder of another scheme (`isEqualOrParent` compares URIs).
 fn find_window_on_file(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>> {
     let file = PathBuf::from(file.to_string_lossy().to_lowercase());
     let holds_file = |folder: &Path| file.starts_with(folder.to_string_lossy().to_lowercase());
     let mut folder_window: Option<(WindowHandle<Workbench>, usize)> = None;
     for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
         let Some(workspace) = handle.read(cx).ok().and_then(|workbench| workbench.workspace()) else { continue };
-        let depth = workspace.folders.iter().filter(|folder| holds_file(folder.fs_path())).map(|folder| folder.fs_path().as_os_str().len()).max();
+        let depth = workspace.folders.iter().filter_map(|folder| folder.local_path()).filter(|folder| holds_file(folder)).map(|folder| folder.as_os_str().len()).max();
         match (&workspace.file, depth) {
             (_, None) => {}
             (Some(_), Some(_)) => return Some(handle),
@@ -395,12 +398,11 @@ pub(super) fn window_on(location: &Path, skip: Option<gpui::AnyWindowHandle>, cx
     windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location().is_some_and(|open| same_location(&open, location))))
 }
 
-/// `extUriBiasedIgnorePathCase.isEqual` of two workspace locations: ignoring case on Windows and macOS.
+/// `extUriBiasedIgnorePathCase.isEqual` of two workspace locations, as `file` folder URIs (a path `URI.file` rejects
+/// keeps its own): path case counts only on Linux.
 pub(super) fn same_location(a: &Path, b: &Path) -> bool {
-    match cfg!(any(windows, target_os = "macos")) {
-        true => a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase(),
-        false => a == b,
-    }
+    let uri = |path: &Path| crate::uri::Uri::file_or_given(&path.to_string_lossy());
+    uri(a).is_equal_biased_ignore_path_case(&uri(b))
 }
 
 /// extensionHostDebugIpc.ts and windowsMainService.ts `openExtensionDevelopmentHostWindow`: the window on the same
@@ -416,8 +418,8 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
         if let Some(handle) = existing {
             drop(handle.update(cx, |workbench, window, cx| {
                 workbench.extension_host_debug = host_debug;
-                let folder = workbench.workspace_location();
-                workbench.relaunch(ShutdownReason::Reload, folder, FilesToOpen::default(), window, cx)
+                let workspace = workbench.workspace().cloned();
+                workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
             }));
             return;
         }
