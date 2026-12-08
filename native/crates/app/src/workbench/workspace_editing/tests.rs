@@ -173,7 +173,7 @@ fn workbench_with_a_vfs_folder<'a>(name: &str, cx: &'a mut TestAppContext) -> (s
     }
     let tasks = json!({ "version": "2.0.0", "tasks": [{ "label": "ws", "type": "shell", "command": "echo" }] });
     std::fs::write(dir.join("w.code-workspace"), json!({ "folders": [], "tasks": tasks }).to_string()).unwrap();
-    let uri = crate::uri::Uri::parse(&format!("vscode-vfs://github{}", dir.join("vfs").display())).unwrap();
+    let uri = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&dir.join("vfs").to_string_lossy()).path, "", "").unwrap();
     let folders = vec![config::workspace::WorkspaceFolder::new(uri, "vfs".into()), config::workspace::WorkspaceFolder::file(dir.join("folder"), "folder".into())];
     let workspace = Workspace { file: Some(dir.join("w.code-workspace")), folders, transient: false };
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
@@ -255,5 +255,22 @@ fn a_folder_of_another_scheme_is_not_watched_on_the_disk(cx: &mut TestAppContext
     // joins an empty relative path), so a file outside the folders does not reload yet, for a file folder too.
     let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
     assert_eq!(watched, [in_vfs], "the visible file under the vfs folder's path is watched alone");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// startupPage.ts `tryOpenWalkthroughForFolder` compares the stored folder with the first folder's `uri.toString()`:
+/// a walkthrough left for a local folder does not continue in a `vscode-vfs` folder at the same path.
+#[gpui::test]
+fn a_walkthrough_restores_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("walkthrough", cx);
+    let vfs = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders[0].uri().to_string(false));
+    let restores = |folder: String, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.profile_storage.lock().unwrap().set("workbench.welcomePage.restorableWalkthroughs", json!({ "folder": folder }).to_string());
+            workbench.open_restored_walkthrough(window, cx)
+        })
+    };
+    assert!(!restores(crate::editor_history::file_uri_string(&dir.join("vfs")), cx), "the local folder at the same path is another folder");
+    assert!(restores(vfs, cx), "the vscode-vfs folder's own URI");
     std::fs::remove_dir_all(dir).unwrap();
 }

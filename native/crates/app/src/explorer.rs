@@ -890,8 +890,9 @@ mod tests {
             std::fs::create_dir_all(root.join(folder)).unwrap();
             std::fs::write(root.join(folder).join("a.txt"), "").unwrap();
         }
-        let uri = format!("vscode-vfs://github{}", root.join("vfs").display());
-        let vfs = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse(&uri).unwrap(), "vfs".into());
+        let uri = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&root.join("vfs").to_string_lossy()).path, "", "").unwrap();
+        let vfs = config::workspace::WorkspaceFolder::new(uri.clone(), "vfs".into());
+        let uri = uri.to_string(false);
         let single = FileTree::new(Workspace { file: None, folders: vec![vfs.clone()], transient: false }, crate::default_settings());
         assert_eq!(single.root_error(&root.join("vfs")), Some(format!("ENOPRO: No file system provider found for resource '{uri}'")));
         assert_eq!(single.rows().into_iter().map(|row| (row.name, row.is_dir)).collect::<Vec<_>>(), [("vfs".to_string(), false)]);

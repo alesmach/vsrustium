@@ -269,7 +269,7 @@ const EXITED_LINE: &str = "extension host exited";
 /// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
 /// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another
 /// scheme is never watched on the disk.
-fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings) -> Vec<(PathBuf, Vec<String>)> {
+pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings) -> Vec<(PathBuf, Vec<String>)> {
     let mut watched = Vec::new();
     for folder in folders.iter().filter_map(WorkspaceFolder::local_path) {
         let excludes = settings.get_value(Some("files.watcherExclude"), &Overrides { resource: Some(folder), ..Overrides::default() });
@@ -296,7 +296,7 @@ mod tests {
         std::fs::create_dir_all(&vfs).unwrap();
         std::fs::create_dir_all(&local).unwrap();
         let folders = vec![
-            WorkspaceFolder::new(Uri::parse(&format!("vscode-vfs://github{}", vfs.display())).unwrap(), "vfs".into()),
+            WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &Uri::file(&vfs.to_string_lossy()).path, "", "").unwrap(), "vfs".into()),
             WorkspaceFolder::file(local.clone(), "folder".into()),
         ];
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));

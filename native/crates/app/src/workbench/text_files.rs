@@ -739,10 +739,9 @@ impl Workbench {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[File Watcher] {error}"),
         };
-        let folders: Vec<PathBuf> = self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf)).collect();
-        for folder in folders {
-            let excludes = self.settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(&folder), ..Overrides::default() });
-            let excludes: Vec<String> = excludes.as_ref().and_then(Value::as_object).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
+        let folders = self.workspace().map(|workspace| workspace.folders.as_slice()).unwrap_or_default();
+        let watched = crate::extension_host_start::workspace_watches(folders, &self.settings.lock().unwrap());
+        for (folder, excludes) in watched {
             self.text_files.next_watch += 1;
             if let Err(error) = watcher.watch(self.text_files.next_watch, &folder, true, &excludes) {
                 eprintln!("[File Watcher] {}: {error}", folder.display());

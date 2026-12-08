@@ -1226,7 +1226,7 @@ mod tests {
     /// the folders are loaded, replaced (`set_workspace`) or changed (`set_workspace_folders`).
     #[test]
     fn a_folder_of_another_scheme_is_not_read_from_the_disk() {
-        let vfs = |root: &Path| crate::workspace::WorkspaceFolder::new(crate::uri::Uri::parse(&format!("vscode-vfs://github{}", root.join("vfs").display())).unwrap(), "vfs".into());
+        let vfs = |root: &Path| crate::workspace::WorkspaceFolder::new(crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&root.join("vfs").to_string_lossy()).path, "", "").unwrap(), "vfs".into());
         let file = |root: &Path| crate::workspace::WorkspaceFolder::file(root.join("folder"), "folder".into());
         let workspace = |root: &Path| Workspace { file: Some(root.join("w.code-workspace")), folders: vec![vfs(root), file(root)], transient: false };
         let mut fixture = Fixture::with_workspace("vfs-folder", |root| Some(workspace(root)));

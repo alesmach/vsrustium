@@ -157,10 +157,10 @@ impl Workbench {
     }
 
     /// startupPage.ts `tryOpenWalkthroughForFolder`: a walkthrough a step left to open a folder continues there.
-    fn open_restored_walkthrough(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn open_restored_walkthrough(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let stored = self.profile_storage.lock().unwrap().get(RESTORE_KEY).map(str::to_owned);
         let Some(restore) = stored.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return false };
-        let first_folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| crate::editor_history::file_uri_string(folder.fs_path()));
+        let first_folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.uri().to_string(false));
         let folder = restore["folder"].as_str().unwrap_or_default();
         if folder != EMPTY_WINDOW && Some(folder) != first_folder.as_deref() {
             return false;

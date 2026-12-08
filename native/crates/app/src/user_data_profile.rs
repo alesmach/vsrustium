@@ -130,8 +130,10 @@ fn new_window_profile(user_home: &Path) -> Option<String> {
 
 /// `toWorkspaceIdentifier(workspace).uri.toString()`: the workspace file, else the folder.
 pub fn workspace_id(workspace: &Workspace) -> WorkspaceId {
-    let path = workspace.file.as_deref().unwrap_or_else(|| workspace.folders[0].fs_path());
-    WorkspaceId::Uri(crate::editor_history::file_uri_string(path))
+    WorkspaceId::Uri(match workspace.file.as_deref() {
+        Some(file) => crate::editor_history::file_uri_string(file),
+        None => workspace.folders[0].uri().to_string(false),
+    })
 }
 
 #[cfg(test)]
