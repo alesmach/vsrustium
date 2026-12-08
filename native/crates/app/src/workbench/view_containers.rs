@@ -36,9 +36,6 @@ pub(super) enum ContainerIcon {
     File(PathBuf),
 }
 
-/// viewsService.ts, whose `localize` calls name the view commands.
-const VIEWS_SERVICE_NLS: &str = "vs/workbench/services/views/browser/viewsService";
-
 /// `registerCustomViewContainers` for the activity bar and the panel, in extension order.
 pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ViewContainer> {
     let mut containers = Vec::new();
@@ -111,8 +108,8 @@ impl Workbench {
             // viewsService.ts `registerOpenViewContainerAction`, f1: "Show {0}" in the side bar, else "Toggle {0}", in
             // `Categories.View`.
             let enabled = Expr::deserialize(&format!("viewContainer.{id}.enabled"));
-            let (key, verb) = if container.location == Part::SideBar { ("show view", "Show {0}") } else { ("toggle view", "Toggle {0}") };
-            let title = crate::nls::localize_key(Some(&format!("{VIEWS_SERVICE_NLS}#{key}")), verb).replace("{0}", &container.title);
+            let (key, verb) = if container.location == Part::SideBar { ("vs/workbench/services/views/browser/viewsService#show view", "Show {0}") } else { ("vs/workbench/services/views/browser/viewsService#toggle view", "Toggle {0}") };
+            let title = crate::nls::localize_key(Some(key), verb).replace("{0}", &container.title);
             let category = crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned();
             self.quick_access.menu.push(MenuItem { id: id.into(), title, category: Some(category), description: None, when: enabled.clone(), precondition: enabled, source: None });
         }
@@ -127,7 +124,7 @@ impl Workbench {
             }
             // viewsService.ts `registerFocusViewAction`: "Focus on {0} View", its default container's title as category.
             let category = self.tree_view_default_container(&view.container).map(|(container, _)| crate::nls::localize_in(container, &self.container_title(container)).into_owned());
-            let title = crate::nls::localize_key(Some(&format!("{VIEWS_SERVICE_NLS}#focus view")), "Focus on {0} View").replace("{0}", &view.name);
+            let title = crate::nls::localize_key(Some("vs/workbench/services/views/browser/viewsService#focus view"), "Focus on {0} View").replace("{0}", &view.name);
             self.quick_access.menu.push(MenuItem { id: command, title, category, description: None, when: view.when.clone(), precondition: None, source: None });
         }
     }
