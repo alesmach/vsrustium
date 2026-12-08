@@ -18,7 +18,7 @@ fn a_view_with_hidden_visibility_stays_out_until_toggled_from_the_views_submenu(
     let npm = scan_extension(&app_root.join("extensions/npm"), true).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(&[npm]);
+        workbench.set_tree_views(&[npm], cx);
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_setContext", vec![json!("npm:showScriptExplorer"), json!(true)], window, cx)));

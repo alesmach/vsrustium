@@ -1172,7 +1172,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("vsrustium-no-keybindings.json"));
-            workbench.set_tree_views(&[extension(json!(["contribAccessibilityHelpContent"]))]);
+            workbench.set_tree_views(&[extension(json!(["contribAccessibilityHelpContent"]))], cx);
             workbench
         });
         cx.update(|window, _| window.activate_window());
@@ -1203,7 +1203,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
 
         // Without the proposal the content is not read, and Alt+F1 falls through to the editor's help.
-        workbench.update(cx, |workbench, _| workbench.set_tree_views(&[extension(json!([]))]));
+        workbench.update(cx, |workbench, cx| workbench.set_tree_views(&[extension(json!([]))], cx));
         focus_view(cx);
         cx.simulate_keystrokes("alt-f1");
         assert_eq!(state(cx).0.unwrap().0, Provider::Editor);
@@ -1222,7 +1222,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description }];
-            workbench.set_tree_views(&workbench.extensions.clone());
+            workbench.set_tree_views(&workbench.extensions.clone(), cx);
             workbench
         });
         cx.update(|window, _| window.activate_window());

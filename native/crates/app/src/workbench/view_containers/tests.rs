@@ -11,6 +11,8 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 use crate::workbench::layout::Part;
+use crate::workbench::search_view::SideBarView;
+use crate::workbench::terminal_view::TERMINAL_VIEW_ID;
 use crate::workbench::view_panes::{OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
 
 #[gpui::test]
@@ -72,7 +74,7 @@ fn the_top_activity_bar_shows_contributed_containers(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.update_setting("workbench.activityBar.location", serde_json::json!("top"));
-        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench.set_tree_views(std::slice::from_ref(&containers), cx);
         workbench
     });
     let containers_id = "workbench.view.extension.containersView";
@@ -121,7 +123,7 @@ fn a_contributed_container_draws_its_views_as_panes(cx: &mut TestAppContext) {
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench.set_tree_views(std::slice::from_ref(&containers), cx);
         workbench
     });
     let containers_id = "workbench.view.extension.containersView";
@@ -163,7 +165,7 @@ fn a_collapsed_view_stays_collapsed_in_the_panel(cx: &mut TestAppContext) {
     let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench.set_tree_views(std::slice::from_ref(&containers), cx);
         workbench
     });
     let containers_id = "workbench.view.extension.containersView";
@@ -198,7 +200,7 @@ fn a_moved_collapsed_view_keeps_its_descriptor_collapsed_in_another_workspace(cx
         if let Some(profile_storage) = profile_storage {
             workbench.profile_storage = profile_storage;
         }
-        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench.set_tree_views(std::slice::from_ref(&containers), cx);
         workbench
     };
 
@@ -237,7 +239,7 @@ fn testing_draws_contributed_views_as_panes_after_the_test_explorer(cx: &mut Tes
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.view.testing", vec![], window, cx));
@@ -275,8 +277,8 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     let extension = scan_extension(&fixture, false).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension));
-        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
@@ -310,7 +312,7 @@ fn a_container_dropped_on_the_panel_opens_focused(cx: &mut TestAppContext) {
     let extension = scan_extension(&fixture, false).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         workbench
     });
     cx.update(|window, cx| {
@@ -341,7 +343,7 @@ fn an_extension_panel_container_is_a_panel_tab(cx: &mut TestAppContext) {
     let extension = scan_extension(&fixture, false).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         workbench
     });
     let container = "workbench.view.extension.portPanel";
@@ -376,4 +378,114 @@ fn an_extension_panel_container_is_a_panel_tab(cx: &mut TestAppContext) {
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(container, Vec::new(), window, cx)));
     workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
+}
+
+/// A window with the contributed-panes fixture's containers (`portPanes` in the side bar, `portPanel` in the panel) and
+/// the vscode-containers fixture's (`containersView`), drawn once.
+fn removable_containers(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, exthost::scan::ScannedExtension) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions");
+    let panes = scan_extension(&fixtures.join("contributed-panes"), false).unwrap();
+    let containers = scan_extension(&fixtures.join("activity-bar-containers/vscode-containers"), false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_running_extensions(vec![panes, containers.clone()], cx);
+        workbench
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        drop(window.draw(cx));
+    });
+    (workbench, cx, containers)
+}
+
+fn run(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, command: &str) {
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+    cx.update(|window, cx| drop(window.draw(cx)));
+}
+
+/// paneCompositePart.ts `registry.onDidDeregister`: an extension's container that goes while the side bar and the
+/// panel show it (the extension disabled or uninstalled) leaves each part on its default container, Explorer and
+/// Terminal, and viewsService.ts `onDidDeregisterViewContainer` disposes its open command and its views' focus commands.
+#[gpui::test]
+fn a_shown_container_whose_extension_goes_leaves_its_part_on_the_default(cx: &mut TestAppContext) {
+    let (workbench, cx, containers) = removable_containers(cx);
+    run(&workbench, cx, "workbench.view.extension.portPanel");
+    run(&workbench, cx, "workbench.view.extension.portPanes");
+    assert!(cx.debug_bounds("pane-header-portPanes.first").is_some());
+    assert!(cx.debug_bounds("pane-header-portPanel.first").is_some());
+    assert!(cx.debug_bounds("pane-header-outline").is_none());
+
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![containers], cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("pane-header-portPanes.first").is_none());
+    assert!(cx.debug_bounds("pane-header-portPanel.first").is_none());
+    assert!(cx.debug_bounds("pane-header-outline").is_some(), "the side bar draws the Explorer");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.side_bar_view, SideBarView::Explorer);
+        assert_eq!(workbench.active_panel_id(), Some(TERMINAL_VIEW_ID), "the panel draws Terminal");
+        assert_eq!(workbench.workspace_storage.lock().unwrap().get("workbench.panelpart.activepanelid"), Some(TERMINAL_VIEW_ID));
+        for command in ["workbench.view.extension.portPanes", "workbench.view.extension.portPanel", "portPanes.first.focus", "portPanel.first.focus"] {
+            assert!(workbench.commands.get(command).is_none(), "{command}");
+        }
+        assert!(workbench.commands.get("workbench.view.extension.containersView").is_some(), "a container that stays keeps its command");
+    });
+    run(&workbench, cx, "workbench.view.extension.portPanes");
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.side_bar_view, SideBarView::Explorer));
+}
+
+/// A container that goes while the side bar is hidden does not show it; when the side bar shows again it opens the
+/// default container, as layout.ts `openViewContainer` falls back from the last active one that is gone. Another
+/// container active in the side bar stays.
+#[gpui::test]
+fn a_hidden_or_inactive_container_whose_extension_goes_leaves_the_side_bar_as_it_is(cx: &mut TestAppContext) {
+    let (workbench, cx, containers) = removable_containers(cx);
+    run(&workbench, cx, "workbench.view.extension.portPanes");
+    run(&workbench, cx, "workbench.action.toggleSidebarVisibility");
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![containers.clone()], cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::SideBar)));
+    run(&workbench, cx, "workbench.action.toggleSidebarVisibility");
+    assert!(cx.debug_bounds("pane-header-outline").is_some(), "the side bar draws the Explorer");
+
+    run(&workbench, cx, "workbench.view.extension.containersView");
+    run(&workbench, cx, "workbench.view.search");
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(Vec::new(), cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.side_bar_view, SideBarView::Search));
+}
+
+/// With the Explorer moved to the panel the side bar's default is not in it, so the side bar opens its first container
+/// left (`activeContainers[0]`). In the secondary side bar, which has no default container in the port, the first
+/// container left opens, and the part hides when none is left.
+#[gpui::test]
+fn a_part_without_its_default_opens_its_first_container_and_hides_when_none_is_left(cx: &mut TestAppContext) {
+    let (workbench, cx, containers) = removable_containers(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container("workbench.view.explorer", Part::Panel, window, cx);
+        workbench.move_view_container("workbench.view.extension.containersView", Part::AuxiliaryBar, window, cx);
+        workbench.move_view_container("workbench.view.extension.portPanel", Part::AuxiliaryBar, window, cx);
+    });
+    run(&workbench, cx, "workbench.view.extension.portPanes");
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.side_bar_view, SideBarView::Contributed("workbench.view.extension.portPanes"));
+        assert_eq!(workbench.active_container_in(Part::AuxiliaryBar), Some("workbench.view.extension.portPanel"));
+        assert!(workbench.is_part_visible(Part::AuxiliaryBar));
+    });
+    let first = workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers()[0].0);
+    assert_eq!(first, "workbench.view.search");
+
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![containers], cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.side_bar_view, SideBarView::Search);
+        assert!(workbench.is_part_visible(Part::AuxiliaryBar));
+        assert_eq!(workbench.active_container_in(Part::AuxiliaryBar), Some("workbench.view.extension.containersView"));
+        assert_eq!(workbench.workspace_storage.lock().unwrap().get("workbench.auxiliarybar.activepanelid"), Some("workbench.view.extension.containersView"));
+    });
+
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(Vec::new(), cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::AuxiliaryBar)));
 }

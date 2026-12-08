@@ -393,7 +393,7 @@ impl Workbench {
         let containers = self.part_containers(part);
         let default = match part {
             Part::AuxiliaryBar => containers.first(),
-            _ => containers.iter().find(|tab| tab.id == super::terminal_view::TERMINAL_VIEW_ID),
+            _ => containers.iter().find(|tab| Some(tab.id) == default_view_container(Part::Panel)),
         };
         containers.iter().find(|tab| Some(tab.id) == id.as_deref()).or(default).map(|tab| tab.id)
     }
@@ -1092,6 +1092,16 @@ fn size_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
 fn filter_room(title: f32, tabs: f32, overflow: bool, other_actions: f32) -> f32 {
     let overflow = if overflow { OVERFLOW_ITEM_WIDTH } else { 0. };
     title - tabs - overflow - 4. - other_actions - 4.
+}
+
+/// viewDescriptorService.ts `getDefaultViewContainer`: the container registered `isDefault` in the part, the Explorer
+/// (explorerViewlet.ts) and Terminal (terminal.contribution.ts); the secondary side bar's, Chat, is not ported.
+pub(super) fn default_view_container(part: Part) -> Option<&'static str> {
+    match part {
+        Part::SideBar => Some(super::view_locations::EXPLORER_CONTAINER),
+        Part::Panel => Some(super::terminal_view::TERMINAL_VIEW_ID),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
