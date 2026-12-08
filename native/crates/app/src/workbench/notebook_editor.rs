@@ -268,7 +268,7 @@ impl Workbench {
         // `_getResourceRootsCache`: the renderers' and preloads' folders, the workspace folders, the notebook's folder.
         let mut roots: Vec<std::path::PathBuf> = renderers.iter().filter_map(|renderer| renderer.entrypoint.parent().map(std::path::Path::to_path_buf)).collect();
         roots.extend(preloads.iter().flat_map(|preload| preload.entrypoint.parent().map(std::path::Path::to_path_buf).into_iter().chain(preload.roots.clone())));
-        roots.extend(self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf())));
+        roots.extend(self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(std::path::Path::to_path_buf)));
         roots.extend(base.clone());
         let id = format!("{WEBVIEW_ID_PREFIX}{tab}");
         let mut webview = Webview::new(window, &id, &format!("notebook-{}", model.view_type), "", pre, crate::webview::file_roots(&roots), events);

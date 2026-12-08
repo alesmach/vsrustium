@@ -781,7 +781,7 @@ impl Workbench {
     /// folder, else the home directory; one that fails to resolve is dropped (`_resolveCwd`).
     pub(super) fn terminal_initial_cwd(&self) -> PathBuf {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-        let root = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf());
+        let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
         let configured = self.setting("terminal.integrated.cwd").as_str().filter(|cwd| !cwd.is_empty()).map(str::to_owned);
         let resolved = configured.and_then(|cwd| match self.resolve_variables(&Value::String(cwd), root.clone()) {
             Ok(Value::String(cwd)) if !cwd.is_empty() => Some(PathBuf::from(cwd)),

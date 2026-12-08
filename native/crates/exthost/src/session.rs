@@ -142,14 +142,17 @@ pub fn folder_of_data(data: &Value) -> Option<WorkspaceFolder> {
 
 /// `getWorkspaceIdentifier` for a workspace file: MD5 of the lowercased path (macOS is not Linux).
 /// `getSingleFolderWorkspaceIdentifier` for a folder: MD5 of the path and the folder's birth time in
-/// milliseconds, so a folder created again gets new workspace storage.
+/// milliseconds, so a folder created again gets new workspace storage; a folder of another scheme: MD5 of its URI.
 pub fn workspace_id(workspace: &Workspace) -> String {
     use md5::Digest;
     if let Some(file) = &workspace.file {
         let digest = md5::Md5::new().chain_update(file.to_string_lossy().to_lowercase().as_bytes()).finalize();
         return digest.iter().map(|byte| format!("{byte:02x}")).collect();
     }
-    let folder = workspace.folders[0].fs_path();
+    let Some(folder) = workspace.folders[0].local_path() else {
+        let digest = md5::Md5::new().chain_update(workspace.folders[0].uri().to_string(false).as_bytes()).finalize();
+        return digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    };
     let birth_time = std::fs::metadata(folder).and_then(|metadata| metadata.created()).ok();
     let millis = birth_time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_millis().to_string());
     let digest = md5::Md5::new().chain_update(folder.to_string_lossy().as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
@@ -896,6 +899,15 @@ mod tests {
         assert_eq!(workspace_id(&workspace), "e36736311be12ff6d695feefe415b3e8");
         let upper = Workspace { file: Some(PathBuf::from("/Hello/Test")), ..workspace };
         assert_eq!(workspace_id(&upper), "e36736311be12ff6d695feefe415b3e8", "macOS paths are compared ignoring case");
+    }
+
+    /// workspaces.ts `getSingleFolderWorkspaceIdentifier`: a folder of another scheme is the MD5 of its URI string,
+    /// without a stat of the disk (workspaces.test.ts 'workspace identifiers are stable', single folder of another scheme).
+    #[test]
+    fn a_folder_of_another_scheme_is_identified_by_its_uri() {
+        let uri = config::uri::Uri::parse("vscode-vfs://github/hello/test").unwrap();
+        let workspace = Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::new(uri, "test".into())], transient: false };
+        assert_eq!(workspace_id(&workspace), "1673cd134fab499ee7be62c30c928905");
     }
 
     #[test]

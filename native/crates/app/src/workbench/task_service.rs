@@ -319,7 +319,7 @@ impl Workbench {
 
     fn task_from_dto(&self, dto: &Value) -> Option<Task> {
         let task_type = dto["definition"]["type"].as_str().unwrap_or_default();
-        let folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf());
+        let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
         Task::from_dto(dto, self.tasks.definition(task_type), folder.as_deref())
     }
 
@@ -357,7 +357,7 @@ impl Workbench {
             requests.push(self.host.call("ExtHostTask", "$provideTasks", vec![json!(handle), Value::Object(valid_types)]));
         }
         let definitions = self.tasks.definitions.clone();
-        let folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf());
+        let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
         async move {
             let mut provided = Vec::new();
             for set in join_all(requests).await.into_iter().flatten().flatten() {
@@ -376,7 +376,7 @@ impl Workbench {
     /// tasks.json of each folder through the configuration service (`.vscode/` and `.vsrustium/`), then
     /// `_computeUserTasks`: the profile's tasks.json in the first folder, or the user home in an empty window.
     pub(super) fn configured_tasks(&mut self) -> Vec<Task> {
-        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
+        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()).unwrap_or_default();
         let mut tasks = Vec::new();
         for folder in &folders {
             let inspected = self.settings.lock().unwrap().configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(folder), override_identifier: None });

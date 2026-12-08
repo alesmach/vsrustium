@@ -213,12 +213,7 @@ fn run_extension_host(
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
     let mut session = Session::new(host);
     let folders: Vec<WorkspaceFolder> = workspace.iter().flat_map(|workspace| workspace.folders.clone()).collect();
-    let mut watched = Vec::new();
-    for folder in folders.iter().map(WorkspaceFolder::fs_path) {
-        let excludes = settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(folder), ..Overrides::default() });
-        let excludes: Vec<String> = excludes.as_ref().and_then(|excludes| excludes.as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
-        watched.push((folder.to_path_buf(), excludes));
-    }
+    let watched = workspace_watches(&folders, &settings.lock().unwrap());
     session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone()));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
@@ -270,3 +265,55 @@ fn run_extension_host(
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
 const EXITED_LINE: &str = "extension host exited";
+
+/// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
+/// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another
+/// scheme is never watched on the disk.
+fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings) -> Vec<(PathBuf, Vec<String>)> {
+    let mut watched = Vec::new();
+    for folder in folders.iter().filter_map(WorkspaceFolder::local_path) {
+        let excludes = settings.get_value(Some("files.watcherExclude"), &Overrides { resource: Some(folder), ..Overrides::default() });
+        let excludes: Vec<String> = excludes.as_ref().and_then(|excludes| excludes.as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
+        watched.push((folder.to_path_buf(), excludes));
+    }
+    watched
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use config::registry::Registry;
+    use super::*;
+    use crate::uri::Uri;
+
+    /// The extension host's workspace watcher reports a disk change in a `file` folder and none at the path of a
+    /// folder of another scheme.
+    #[test]
+    fn a_folder_of_another_scheme_is_not_watched_for_the_extensions() {
+        let root = std::env::temp_dir().join(format!("vsrustium-exthost-watch-{}", std::process::id()));
+        let (vfs, local) = (root.join("vfs"), root.join("folder"));
+        std::fs::create_dir_all(&vfs).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let folders = vec![
+            WorkspaceFolder::new(Uri::parse(&format!("vscode-vfs://github{}", vfs.display())).unwrap(), "vfs".into()),
+            WorkspaceFolder::file(local.clone(), "folder".into()),
+        ];
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        let watched = workspace_watches(&folders, &settings.lock().unwrap());
+        let mut main_thread = MainThreadFiles::new(&watched, &[], settings, Inbox::default().waker());
+        let mut events = String::new();
+        for _ in 0..100 {
+            std::fs::write(vfs.join("in-vfs.txt"), "x").unwrap();
+            std::fs::write(local.join("in-folder.txt"), "x").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            events.extend(main_thread.take_events().iter().map(Value::to_string));
+            if events.contains("in-folder.txt") {
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(events.contains("in-folder.txt"), "{events}");
+        assert!(!events.contains("in-vfs.txt"), "{events}");
+    }
+}

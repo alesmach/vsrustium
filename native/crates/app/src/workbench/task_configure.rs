@@ -77,7 +77,7 @@ impl Workbench {
         let needs_create_or_open = configured == 0;
         // With only user tasks configured, the template entry shows too; without a folder it opens the user tasks.
         if needs_create_or_open || user == configured {
-            let folder = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf());
+            let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
             let exists = folder.as_ref().is_some_and(|folder| folder.join(".vscode/tasks.json").exists());
             let label = if exists { "Open tasks.json file" } else { "Create tasks.json file from template" };
             if !entries.is_empty() {

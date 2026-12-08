@@ -739,7 +739,7 @@ impl Workbench {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[File Watcher] {error}"),
         };
-        let folders: Vec<PathBuf> = self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf())).collect();
+        let folders: Vec<PathBuf> = self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf)).collect();
         for folder in folders {
             let excludes = self.settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(&folder), ..Overrides::default() });
             let excludes: Vec<String> = excludes.as_ref().and_then(Value::as_object).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
@@ -760,12 +760,13 @@ impl Workbench {
         .detach();
     }
 
-    /// editorService.ts `handleVisibleEditorsChange`: the visible file outside the folders is watched alone.
+    /// editorService.ts `handleVisibleEditorsChange`: the visible file outside the folders is watched alone. A file is
+    /// inside a folder by URI, so a folder of another scheme, which no disk watcher covers, holds none.
     fn watch_visible_file(&mut self) {
         if self.text_files.watcher.is_none() {
             return;
         }
-        let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| path.starts_with(folder.fs_path())));
+        let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).any(|folder| path.starts_with(folder)));
         // A search editor's resource is its backing file (`SearchEditorInput.resource`).
         let visible = self.editors.active().and_then(|editor| match editor.document().scheme.as_str() {
             super::search_editor_view::SEARCH_EDITOR_SCHEME => self.search_editors.get(&editor.document().path).and_then(|search_editor| search_editor.backing_file.clone()),

@@ -50,9 +50,15 @@ impl WorkspaceFolder {
         &self.uri
     }
 
-    /// `uri.fsPath`: the folder on disk.
+    /// `uri.fsPath`: the folder's path, also for a folder of another scheme (labels, comparisons, the host's data).
     pub fn fs_path(&self) -> &Path {
         &self.fs_path
+    }
+
+    /// The folder on the local disk: `fs_path` of a `file` folder, `None` for another scheme, whose folder only its
+    /// file system provider reads (`FileService.withProvider`).
+    pub fn local_path(&self) -> Option<&Path> {
+        (self.uri.scheme == "file").then_some(self.fs_path.as_path())
     }
 }
 

@@ -216,8 +216,8 @@ impl Workbench {
     }
 
     /// `getCwd` with `ignoreConfigurationCwd`: the workspace folder, else the home directory.
-    fn terminal_cwd_without_setting(&self) -> PathBuf {
-        let root = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf());
+    pub(super) fn terminal_cwd_without_setting(&self) -> PathBuf {
+        let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
         root.unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")))
     }
 

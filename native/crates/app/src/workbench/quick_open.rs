@@ -260,7 +260,7 @@ impl Workbench {
     /// `createFileQueryCache`: one search lists the workspace files and the opened files outside it, then the picks
     /// update; the merge delay lets the history picks show alone while it runs.
     fn load_file_query_cache(&self, id: i64, window: &Window, cx: &mut Context<Self>) -> FilePickState {
-        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.fs_path().to_path_buf()).collect();
+        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect();
         let settings = self.settings.clone();
         let query = search::query::file_query(&folders, &serde_json::json!({ "filePattern": "", "sortByScore": true }), &|folder, key| {
             settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null)

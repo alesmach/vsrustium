@@ -500,7 +500,7 @@ impl Workbench {
     }
 
     pub(super) fn search_folders(&self) -> Vec<PathBuf> {
-        self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.fs_path().to_path_buf()).collect()
+        self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()
     }
 
     fn open_search_view(&mut self, cx: &mut Context<Self>) {
@@ -916,6 +916,11 @@ impl Workbench {
             let open_editors: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()).collect();
             search_paths::restrict_to_open_editors(&mut query, &open_editors, &workspace);
         }
+        // searchService.ts `searchWithProviders` groups folder queries by scheme and runs each through its scheme's
+        // provider: ripgrep is the `file` one, so a folder of another scheme (resolved above by its `fs_path`, as
+        // `./name` names it) is not searched on disk.
+        let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.fs_path()).collect();
+        query.folder_queries.retain(|folder_query| !other_schemes.contains(&folder_query.folder.as_path()));
         let searched = query.folder_queries.len();
         query.folder_queries.retain(|folder_query| folder_query.folder.exists());
         if searched > 0 && query.folder_queries.is_empty() {

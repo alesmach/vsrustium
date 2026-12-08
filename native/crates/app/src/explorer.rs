@@ -417,12 +417,18 @@ impl FileTree {
     }
 
     /// explorerModel.ts `fetchChildren`: the error of a workspace root that `fileService.resolve` fails on, such as a
-    /// folder deleted since it was opened. An unreadable folder resolves without children.
+    /// folder deleted since it was opened, or a folder of a scheme no file system provider serves (`ENOPRO`, read
+    /// from the folder's URI, not from the disk at its path). An unreadable folder resolves without children.
     pub fn root_error(&self, path: &Path) -> Option<String> {
-        if !self.is_root(path) {
-            return None;
-        }
-        files::resolve(&mut files::disk::Disk, &files::Resource::file(path.to_string_lossy())).err().map(|error| error.message)
+        let folder = self.workspace.folders.iter().find(|folder| folder.fs_path() == path)?;
+        let resource = match folder.local_path() {
+            Some(path) => files::Resource::file(path.to_string_lossy()),
+            None => {
+                let uri = folder.uri();
+                files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: uri.path.clone(), query: uri.query.clone() }
+            }
+        };
+        files::resolve(&mut files::disk::Disk, &resource).err().map(|error| error.message)
     }
 
     /// Where a new or pasted item goes for the item it was invoked on: the folder itself, else its parent.
@@ -540,7 +546,10 @@ impl FileTree {
                 rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() });
                 return rows;
             }
-            self.push_children(folder.fs_path(), 1, &mut rows);
+            // A root that resolves is on the disk: `root_error` fails for any other scheme.
+            if let Some(local) = folder.local_path() {
+                self.push_children(local, 1, &mut rows);
+            }
             return rows;
         }
         for folder in &self.workspace.folders {
@@ -549,8 +558,9 @@ impl FileTree {
             }
             let expanded = self.expanded.contains(folder.fs_path());
             rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: true, has_nests: false, expanded, is_new: false, compressed: Vec::new() });
-            if expanded {
-                self.push_children(folder.fs_path(), 2, &mut rows);
+            // explorerModel.ts `fetchChildren`: a root whose resolve fails (another scheme: `root_error`) has no children.
+            if let Some(local) = folder.local_path().filter(|_| expanded) {
+                self.push_children(local, 2, &mut rows);
             }
         }
         rows
@@ -868,6 +878,29 @@ mod tests {
         return std::os::windows::fs::OpenOptionsExt::custom_flags(std::fs::OpenOptions::new().write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS).open(folder).unwrap();
         #[cfg(not(windows))]
         std::fs::File::open(folder).unwrap()
+    }
+
+    /// explorerModel.ts `fetchChildren`: a root of a scheme no file system provider serves fails `fileService.resolve`
+    /// with ENOPRO and shows no children, read from its URI, not from the disk at its path (a folder of files here). A
+    /// single folder shows itself as the error item; in a workspace the expanded root has no children.
+    #[test]
+    fn a_root_of_another_scheme_shows_the_provider_error_and_no_children() {
+        let root = std::env::temp_dir().join(format!("explorer-vfs-root-test-{}", std::process::id()));
+        for folder in ["vfs", "folder"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("a.txt"), "").unwrap();
+        }
+        let uri = format!("vscode-vfs://github{}", root.join("vfs").display());
+        let vfs = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse(&uri).unwrap(), "vfs".into());
+        let single = FileTree::new(Workspace { file: None, folders: vec![vfs.clone()], transient: false }, crate::default_settings());
+        assert_eq!(single.root_error(&root.join("vfs")), Some(format!("ENOPRO: No file system provider found for resource '{uri}'")));
+        assert_eq!(single.rows().into_iter().map(|row| (row.name, row.is_dir)).collect::<Vec<_>>(), [("vfs".to_string(), false)]);
+        let folder = config::workspace::WorkspaceFolder::file(root.join("folder"), "folder".into());
+        let workspace = Workspace { file: Some(root.join("w.code-workspace")), folders: vec![vfs, folder], transient: false };
+        let tree = FileTree::new(workspace, crate::default_settings());
+        assert!(tree.is_expanded(&root.join("vfs")), "the first five roots are expanded");
+        assert_eq!(names(&tree), [("vfs".to_string(), 1), ("folder".to_string(), 1), ("a.txt".to_string(), 2)]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A folder unchanged for 2 s is read from disk once while its mtime stays; a change to its mtime reads it again.

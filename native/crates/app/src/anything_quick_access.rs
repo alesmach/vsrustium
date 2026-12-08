@@ -208,7 +208,7 @@ pub fn file_picks(files: &[FileEntry], query: &PreparedQuery, history: &[FilePic
         return vec![pick];
     }
     let mut results = file_search_results(files, query);
-    if let Some(relative) = relative_path_results(query, &workspace.iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.fs_path()).collect::<Vec<_>>()) {
+    if let Some(relative) = relative_path_results(query, &workspace.iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).collect::<Vec<_>>()) {
         results.retain(|path| !relative.contains(path));
         results.extend(relative);
     }

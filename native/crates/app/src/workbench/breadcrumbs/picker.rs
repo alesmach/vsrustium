@@ -115,8 +115,9 @@ impl Workbench {
                             let key = folder.fs_path().to_string_lossy().into_owned();
                             let expanded = picker.expanded.contains(&key);
                             rows.push(Row { key, depth: 0, expanded: Some(expanded), target: Target::Folder(folder.fs_path().to_path_buf(), true) });
-                            if expanded {
-                                self.push_picker_files(&mut rows, folder.fs_path().to_path_buf(), 1, &picker.expanded);
+                            // A folder of another scheme is read by its file system provider, not from the disk.
+                            if let Some(local) = folder.local_path().filter(|_| expanded) {
+                                self.push_picker_files(&mut rows, local.to_path_buf(), 1, &picker.expanded);
                             }
                         }
                     }

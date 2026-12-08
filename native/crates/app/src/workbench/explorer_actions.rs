@@ -280,7 +280,7 @@ impl Workbench {
     /// workspace folder.
     fn reveal_in_os(&mut self, mut resources: Vec<PathBuf>, cx: &mut Context<Self>) -> Outcome {
         if resources.is_empty() {
-            resources.extend(self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.fs_path().to_path_buf()));
+            resources.extend(self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf));
         }
         for path in resources {
             cx.reveal_path(&path);
@@ -502,8 +502,8 @@ impl Workbench {
         };
         let parent = match tree.context(false, false).first() {
             Some(stat) => tree.folder_for(stat),
-            None => match tree.workspace.folders.first() {
-                Some(folder) => folder.fs_path().to_path_buf(),
+            None => match tree.workspace.folders.first().and_then(|folder| folder.local_path()) {
+                Some(folder) => folder.to_path_buf(),
                 None => return Outcome::done(),
             },
         };
@@ -764,7 +764,7 @@ impl Workbench {
         if self.explorer.edit.is_some() {
             return Outcome::done();
         }
-        let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().map(|folder| folder.fs_path().to_path_buf())) else { return Outcome::done() };
+        let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf)) else { return Outcome::done() };
         let resources = crate::clipboard::distinct_parents(crate::clipboard::read_resources());
         // explorerView.ts's paste listener: Cmd+V also pastes the files another app copied (`clipboardData.files`).
         let native = match resources.is_empty() {

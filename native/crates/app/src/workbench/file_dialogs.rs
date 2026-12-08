@@ -44,15 +44,16 @@ impl Workbench {
         self.quick_access.editor_history.entries.first().cloned()
     }
 
-    /// historyService.ts `getLastActiveWorkspaceRoot`: the one folder, or the folder of the most recent editor that is
-    /// in one, else the first folder.
+    /// historyService.ts `getLastActiveWorkspaceRoot` with the dialog's `file` scheme filter: the one folder, or the
+    /// folder of the most recent editor that is in one, else the first folder, of those on the local disk.
     fn last_active_root(&self) -> Option<PathBuf> {
         let folders = &self.workspace()?.folders;
         if let [folder] = folders.as_slice() {
-            return Some(folder.fs_path().to_path_buf());
+            return folder.local_path().map(Path::to_path_buf);
         }
-        let in_folder = self.quick_access.editor_history.entries.iter().find_map(|entry| folders.iter().find(|folder| entry.starts_with(folder.fs_path())));
-        in_folder.or(folders.first()).map(|folder| folder.fs_path().to_path_buf())
+        let mut local = folders.iter().filter_map(|folder| folder.local_path());
+        let in_folder = self.quick_access.editor_history.entries.iter().find_map(|entry| local.clone().find(|folder| entry.starts_with(folder)));
+        in_folder.or(local.next()).map(Path::to_path_buf)
     }
 
     /// `preferredHome`: an absolute `files.dialog.defaultPath` that exists, else the user home.

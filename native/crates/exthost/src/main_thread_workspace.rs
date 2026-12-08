@@ -48,7 +48,7 @@ impl MainThreadWorkspace {
     /// The folders on disk, the ones ripgrep and `workspaceContains` look in: as `search_folders`, other schemes are
     /// skipped (no extension search or file system providers serve them here).
     pub fn file_folders(&self) -> Vec<PathBuf> {
-        self.folders.iter().filter(|folder| folder.uri().scheme == "file").map(|folder| folder.fs_path().to_path_buf()).collect()
+        self.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()
     }
 
     /// workspaceContains.ts `checkGlobFileExists`, given up after `WORKSPACE_CONTAINS_TIMEOUT` (7 s).
