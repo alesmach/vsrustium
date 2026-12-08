@@ -19,7 +19,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
 use super::lifecycle::ShutdownReason;
-use super::workspace_actions::Openable;
+use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
@@ -109,13 +109,12 @@ impl Workbench {
     /// place, as the reference renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded
     /// empty window keeps its backups.
     pub(super) fn relaunch(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.relaunch_with(reason, folder, WindowRequest { files, ..WindowRequest::default() }, window, cx)
+        self.relaunch_with(reason, folder, files, &OpenConfig::default(), window, cx)
     }
 
-    /// `relaunch` with the `files` of `opened`, its forced profile (`forceProfile`, `forceTempProfile`) and
-    /// `noRecentEntry`.
-    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, opened: WindowRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let WindowRequest { files, profile: forced_profile, no_recent_entry, .. } = opened;
+    /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
+    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && folder.is_none());
@@ -362,12 +361,12 @@ pub(super) fn open_new_window(path: Option<PathBuf>, cx: &mut App) {
 
 /// `open_new_window` for a command line, with its `--profile` or `--profile-temp` and the files to open in it.
 pub(super) fn open_command_line_window(path: Option<PathBuf>, files: FilesToOpen, profile: CliProfile, cx: &mut App) {
-    open_window_request(path, WindowRequest { files, profile, ..WindowRequest::default() }, cx);
+    open_window_request(path.map(Openable::of), WindowRequest { files, profile, ..WindowRequest::default() }, cx);
 }
 
-/// `open_new_window` with `request`'s files, profile and recent entry.
-pub(super) fn open_window_request(path: Option<PathBuf>, mut request: WindowRequest, cx: &mut App) {
-    match path.map(Openable::of) {
+/// `open_new_window` of an already classified `openable`, with `request`'s files, profile and recent entry.
+pub(super) fn open_window_request(openable: Option<Openable>, mut request: WindowRequest, cx: &mut App) {
+    match openable {
         Some(Openable::Workspace(path)) => request.workspace = Some(config::workspace::Workspace::open(path)),
         Some(Openable::File(path)) => request.files.open.insert(0, FileToOpen { path, line: None, column: None }),
         None => {}

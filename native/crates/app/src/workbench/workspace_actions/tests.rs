@@ -132,7 +132,7 @@ fn open_folder_opens_a_workspace_file_among_its_files_as_a_file(cx: &mut TestApp
 }
 
 /// fileCommands.ts `openWindowCommand`: an `untitled` workspace uri is `<untitledWorkspacesHome>/<path>/workspace.json`,
-/// which opens as the new window's workspace (workspacesManagementMainService.ts `isWorkspacePath`).
+/// which opens as the new window's workspace.
 #[gpui::test]
 fn open_folder_of_an_untitled_workspace_opens_its_file(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("untitled", "{}", cx);
@@ -146,6 +146,20 @@ fn open_folder_of_an_untitled_workspace_opens_its_file(cx: &mut TestAppContext) 
     });
     run(&workbench, cx, "vscode.openFolder", vec![json!({ "scheme": "untitled", "authority": "", "path": "1234" }), json!(true)]).unwrap();
     assert_eq!(window_folders(cx), [None, Some(file)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// workspacesManagementMainService.ts `isWorkspacePath` takes only a file under `untitledWorkspacesHome` for an untitled
+/// workspace: a user's own `Workspaces/<id>/workspace.json` elsewhere opens as a file.
+#[gpui::test]
+fn open_folder_of_a_workspace_json_outside_user_data_opens_it_as_a_file(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("notes", "{}", cx);
+    let file = dir.join("notes").join("Workspaces").join("1234").join("workspace.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    run(&workbench, cx, "vscode.openFolder", vec![uri(&file), json!({ "forceReuseWindow": true })]).unwrap();
+    assert_eq!(window_folders(cx), [None]);
+    assert_eq!(active_file_in(None, cx), Some(file));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -198,6 +212,27 @@ fn open_folder_on_an_allowed_unc_host_keeps_its_options(cx: &mut TestAppContext)
     let handle = cx.windows().into_iter().find_map(|handle| handle.downcast::<Workbench>()).unwrap();
     let opened = handle.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.document().path.clone()).collect::<Vec<_>>()).unwrap();
     assert_eq!(opened, [dir.join("project/a.txt"), unc.join("b.code-workspace")]);
+    files::unc::restrict_unc_access_on_this_thread(None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// windowsMainService.ts `onUNCHostNotAllowed`: after Allow every path on the host is resolved again, so a folder among
+/// the files on the same host opens as a folder too (one prompt for the host).
+#[cfg(unix)]
+#[gpui::test]
+fn open_folder_with_two_folders_on_an_allowed_unc_host_opens_both_as_folders(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("unc-two", r#"{ "window.dialogStyle": "custom" }"#, cx);
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    // `//tmp/...` is `/tmp/...` on macOS and Linux, and a path on UNC host `tmp` to the check.
+    let unc = |name: &str| PathBuf::from(format!("/{}", dir.join(name).display()));
+    let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
+    let on_host = |path: &Path| json!({ "scheme": "file", "authority": host, "path": path.to_string_lossy().strip_prefix(&format!("//{host}")).unwrap() });
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    run(&workbench, cx, "vscode.openFolder", vec![on_host(&unc("project")), json!({ "forceReuseWindow": true, "filesToOpen": [on_host(&unc("other"))] })]).unwrap();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "one prompt for the host");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(window_folders(cx), [Some(unc("other")), Some(unc("project"))]);
     files::unc::restrict_unc_access_on_this_thread(None);
     let _ = std::fs::remove_dir_all(&dir);
 }

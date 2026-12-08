@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use config::workspace::{UNTITLED_WORKSPACE_NAME, is_untitled_workspace};
+use config::workspace::UNTITLED_WORKSPACE_NAME;
 use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
 
@@ -30,8 +30,7 @@ pub enum Openable {
 impl Openable {
     pub(super) fn of(path: PathBuf) -> Openable {
         let folder = files::unc::is_unc_access_allowed(&path) && path.is_dir();
-        // workspacesManagementMainService.ts `isWorkspacePath`: a `.code-workspace` file or an untitled workspace.
-        match folder || path.extension().is_some_and(|extension| extension == "code-workspace") || is_untitled_workspace(&path) {
+        match folder || path.extension().is_some_and(|extension| extension == "code-workspace") {
             true => Openable::Workspace(path),
             false => Openable::File(path),
         }
@@ -258,9 +257,9 @@ impl Workbench {
             } else if folder_in_new_window || super::host::window_on(&path, Some(window.window_handle()), cx).is_some() {
                 // `doOpen`: a window already on the workspace takes the files and comes to the front, even when this
                 // one would be reused.
-                super::host::open_window_request(Some(path), config.window_request(files.take().unwrap_or_default()), cx);
+                super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
             } else {
-                self.relaunch_with(ShutdownReason::Load, Some(path), config.window_request(files.take().unwrap_or_default()), window, cx);
+                self.relaunch_with(ShutdownReason::Load, Some(path), files.take().unwrap_or_default(), &config, window, cx);
             }
             folder_in_new_window = true;
         }
@@ -283,12 +282,15 @@ impl Workbench {
                 let Ok((button, permanently)) = answer.await else { return };
                 match button {
                     0 => {
-                        // `doResolveFilePath` again with the host allowed: a folder on it is a folder. Only that check
-                        // needed the host, so the request's other roles (a workspace file among the files) stay.
-                        if let Openable::File(path) = &openables[refused]
-                            && path.is_dir()
-                        {
-                            openables[refused] = Openable::Workspace(path.clone());
+                        // `doResolveFilePath` again with the host allowed: a folder on it is a folder, the refused
+                        // path or any other on the host. Only that check needed the host, so the request's other roles
+                        // (a workspace file among the files) stay.
+                        for openable in &mut openables {
+                            if let Openable::File(path) = openable
+                                && path.is_dir()
+                            {
+                                *openable = Openable::Workspace(path.clone());
+                            }
                         }
                         break drop(workbench.update_in(cx, |workbench, window, cx| workbench.allow_unc_host(&host, permanently, openables, at, config, window, cx)));
                     }
