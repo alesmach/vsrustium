@@ -90,8 +90,8 @@ impl Watch {
     /// Takes the state `start` left the watch in.
     fn set(&mut self, started: Started) {
         self.registered = started == Started::Registered;
-        self.suspended = started == Started::Suspended;
-        self.missing = self.suspended && std::fs::metadata(&self.root).is_err();
+        self.suspended = started.is_suspended();
+        self.missing = started == Started::Suspended { missing: true };
     }
 
     /// The event path as seen below `root`, or `None` when the watch does not cover it.
@@ -168,7 +168,7 @@ impl Watcher {
         let errors: Arc<Errors> = Arc::default();
         let recursive_roots: Arc<RecursiveRoots> = Arc::default();
         let restart_target: Arc<OnceLock<Polled>> = Arc::default();
-        let handler = Handler { sender, errors: errors.clone(), recursive_roots: recursive_roots.clone(), restarts: Arc::default(), backend: 0, watcher: restart_target.clone() };
+        let handler = Handler { sender, errors: errors.clone(), recursive_roots: recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: restart_target.clone() };
         let fs_events = Arc::new(Mutex::new(Box::new(notify::recommended_watcher(handler)?) as Backend));
         let batch_watches = watches.clone();
         let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(on_changes))));
@@ -209,7 +209,7 @@ impl Watcher {
         watches.insert(id, watch);
         // POLLER is locked before a watcher's watches, never after.
         drop(watches);
-        if started == Started::Suspended {
+        if started.is_suspended() {
             poll_suspended(self.polled())?;
         }
         Ok(())
@@ -235,7 +235,7 @@ impl Watcher {
             // One whose path is gone meanwhile is suspended, as parcelWatcher.ts `removeDuplicateRequests` and
             // nodejsWatcherLib.ts `watch` suspend a request they cannot stat.
             watches.get_mut(&id).expect("listed above").set(started);
-            suspended |= started == Started::Suspended;
+            suspended |= started.is_suspended();
         }
         drop(fs_events);
         drop(watches);
@@ -320,8 +320,10 @@ fn resume_appeared(polled: &Polled) -> bool {
     let mut fs_events = fs_events.lock().unwrap();
     let mut added = Vec::new();
     for id in appeared {
-        restart_watch(&mut fs_events, &mut watches, id, &errors, &recursive_roots);
-        added.push(Change { path: watches[&id].root.clone(), kind: ChangeType::Added });
+        // A path a registered recursive watch covers now: that watch has delivered its `Added`.
+        if restart_watch(&mut fs_events, &mut watches, id, &errors, &recursive_roots) != Started::Covered {
+            added.push(Change { path: watches[&id].root.clone(), kind: ChangeType::Added });
+        }
     }
     drop(fs_events);
     let polling = watches.values().any(|watch| watch.suspended);
@@ -380,7 +382,14 @@ enum Started {
     Registered,
     /// A registered recursive watch has the path.
     Covered,
-    Suspended,
+    /// `missing`: the path could not be stat'ed.
+    Suspended { missing: bool },
+}
+
+impl Started {
+    fn is_suspended(self) -> bool {
+        matches!(self, Started::Suspended { .. })
+    }
 }
 
 /// A request as parcelWatcher.ts and nodejsWatcherLib.ts start it; one that fails is suspended (baseWatcher.ts
@@ -396,7 +405,7 @@ fn start(fs_events: &mut Backend, watches: &HashMap<u64, Watch>, root: &Path, re
                 eprintln!("[File Watcher] {}: {error}", root.display());
                 report(errors, &error);
             }
-            return Started::Suspended;
+            return Started::Suspended { missing: true };
         }
     };
     if covered_by_recursive(watches, real_root) {
@@ -404,13 +413,13 @@ fn start(fs_events: &mut Backend, watches: &HashMap<u64, Watch>, root: &Path, re
     }
     // parcelWatcher.ts `isPathValid`: a recursive watch of a file.
     if recursive && !metadata.is_dir() {
-        return Started::Suspended;
+        return Started::Suspended { missing: false };
     }
     match register(fs_events, root, recursive, errors) {
         Ok(()) => Started::Registered,
         Err(error) => {
             eprintln!("[File Watcher] {}: {error}", root.display());
-            Started::Suspended
+            Started::Suspended { missing: false }
         }
     }
 }
@@ -495,7 +504,7 @@ struct Handler {
     /// The restarts before this handler's backend was made.
     backend: usize,
     /// The watcher to restart, set once `Watcher::new` made it.
-    watcher: Arc<OnceLock<Polled>>,
+    restart_target: Arc<OnceLock<Polled>>,
 }
 
 impl notify::EventHandler for Handler {
@@ -530,30 +539,40 @@ impl Handler {
 
     /// watcher.ts `restart`: a new backend (`init`), then every watch again (`watch(requests)`), the suspended ones too.
     fn restart(&self) {
-        let Some(polled) = self.watcher.get() else { return };
+        let Some(polled) = self.restart_target.get() else { return };
         let (Some(watches), Some(fs_events)) = (polled.watches.upgrade(), polled.fs_events.upgrade()) else { return };
-        let mut watches = watches.lock().unwrap();
-        let mut fs_events = fs_events.lock().unwrap();
         // `init` disposes the failed watcher before it creates the next (`MutableDisposable.value`): the next may need
-        // the inotify instance the failed one holds.
-        drop(std::mem::replace(&mut *fs_events, Box::new(notify::NullWatcher)));
-        for watch in watches.values_mut() {
-            watch.registered = false;
+        // the inotify instance the failed one holds. notify's drop only asks its thread to stop, so no lock waits. No
+        // watch is registered meanwhile, so none is taken as covered by the failed one.
+        {
+            let mut watches = watches.lock().unwrap();
+            drop(std::mem::replace(&mut *fs_events.lock().unwrap(), Box::new(notify::NullWatcher)));
+            for watch in watches.values_mut() {
+                watch.registered = false;
+            }
         }
-        // notify closes the failed one's inotify instance on its own thread, once that thread sees the drop.
+        // notify closes the failed one's inotify instance on its own thread, once that thread sees the drop. No lock
+        // is held meanwhile: a watch made against the `NullWatcher` is started again below with the rest.
         let deadline = Instant::now() + Duration::from_secs(1);
-        *fs_events = loop {
+        let next: Backend = loop {
             match notify::recommended_watcher(self.clone()) {
                 Ok(backend) => break Box::new(backend),
                 Err(error) if is_out_of_handles(&error) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                 Err(error) => return eprintln!("[File Watcher] {error}"),
             }
         };
+        let mut watches = watches.lock().unwrap();
+        let mut fs_events = fs_events.lock().unwrap();
+        *fs_events = next;
+        // Also those started against the `NullWatcher` meanwhile.
+        for watch in watches.values_mut() {
+            watch.registered = false;
+        }
         let mut ids: Vec<u64> = watches.keys().copied().collect();
         ids.sort_by_key(|id| watches[id].real_root.as_os_str().len());
         let mut suspended = false;
         for id in ids {
-            suspended |= restart_watch(&mut fs_events, &mut watches, id, &self.errors, &self.recursive_roots) == Started::Suspended;
+            suspended |= restart_watch(&mut fs_events, &mut watches, id, &self.errors, &self.recursive_roots).is_suspended();
         }
         drop(fs_events);
         drop(watches);
@@ -674,7 +693,7 @@ mod tests {
 
     /// A handler for `watcher`'s first backend, as `Watcher::new` gives notify, sending its changes to `sender`.
     fn handler_of(watcher: &Watcher, sender: Sender<Change>) -> Handler {
-        Handler { sender, errors: watcher.errors.clone(), recursive_roots: watcher.recursive_roots.clone(), restarts: Arc::default(), backend: 0, watcher: watcher.restart_target.clone() }
+        Handler { sender, errors: watcher.errors.clone(), recursive_roots: watcher.recursive_roots.clone(), restarts: Arc::default(), backend: 0, restart_target: watcher.restart_target.clone() }
     }
 
     #[test]
@@ -691,7 +710,8 @@ mod tests {
     #[test]
     fn a_watch_that_fails_reaches_on_error() {
         let (errors, seen) = channel();
-        let mut watcher = Watcher::new(|_| {}).unwrap();
+        let (sender, batches) = channel();
+        let mut watcher = Watcher::new(move |batch| sender.send(batch).unwrap()).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(error.to_string()).unwrap()));
         // nodejsWatcherLib.ts `watch`: a path it cannot stat (a NUL byte) is logged and suspended, a missing one only
         // suspended; parcelWatcher.ts `isPathValid` only traces either.
@@ -702,6 +722,9 @@ mod tests {
         let file = std::env::temp_dir().join(format!("files-watch-file-{}", std::process::id()));
         std::fs::write(&file, "").unwrap();
         assert!(watcher.watch(4, &file, true, &[]).is_ok());
+        // It exists, so the poller does not take it as created (baseWatcher.ts `doMonitorWithNodeJS`).
+        std::thread::sleep(SUSPENDED_POLL * 4);
+        assert_eq!(batches.try_iter().flatten().collect::<Vec<_>>(), []);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(seen.try_iter().count(), 1);
         assert!(watcher.watches.lock().unwrap().values().all(|watch| watch.suspended));
@@ -786,13 +809,15 @@ mod tests {
     }
 
     /// parcelWatcher.ts `removeDuplicateRequests`, nodejsWatcherLib.ts `watch`: a watch below a recursive one whose path
-    /// does not exist is suspended, and only covered once the path is created.
+    /// does not exist is suspended, and only covered once the path is created. Its creation is reported once, by the
+    /// recursive watch.
     #[test]
     fn a_missing_path_below_a_recursive_watch_is_suspended() {
         let dir = std::env::temp_dir().join(format!("files-watch-covered-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut watcher = Watcher::new(|_| {}).unwrap();
+        let (sender, batches) = channel();
+        let mut watcher = Watcher::new(move |batch| sender.send(batch).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("later.txt"), false, &[]).unwrap();
         assert!(watcher.watches.lock().unwrap()[&2].suspended);
@@ -803,6 +828,11 @@ mod tests {
         }
         let (suspended, registered) = { let watches = watcher.watches.lock().unwrap(); (watches[&2].suspended, watches[&2].registered) };
         assert!(!suspended && !registered, "covered by the recursive watch");
+        // Past the next polls and the event batching.
+        std::thread::sleep(Duration::from_millis(500));
+        let added = Change { path: dir.join("later.txt"), kind: ChangeType::Added };
+        let reported = batches.try_iter().flatten().filter(|change| *change == added).count();
+        assert_eq!(reported, 1);
         drop(watcher);
         std::fs::remove_dir_all(&dir).unwrap();
     }
