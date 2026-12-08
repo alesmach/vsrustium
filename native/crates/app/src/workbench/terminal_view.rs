@@ -1526,32 +1526,44 @@ impl Workbench {
         self.paste_into_terminal(id, text, window, cx)
     }
 
+    /// terminal.clipboard.contribution.ts `_paste` after the checks: `this._ctx.instance.focus()` makes the paste's
+    /// terminal the active one again (should another have become active during a prompt), focused and told to the
+    /// host (mainThreadTerminalService.ts `$acceptActiveTerminalChanged`) before the text is pasted, bracketed unless
+    /// `terminal.integrated.ignoreBracketedPasteMode`. The input clears the selection (xterm `SelectionService.
+    /// clearSelection` fires `onSelectionChange` -> `$acceptTerminalSelection`), so the host is synced again after it.
+    fn deliver_paste(&mut self, id: u32, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_view.instance(id).is_some() {
+            self.terminal_view.set_active(id);
+        }
+        window.focus(&self.terminal_view.focus, cx);
+        self.sync_terminals_to_host();
+        let ignore_bracketed = self.setting("terminal.integrated.ignoreBracketedPasteMode") == true;
+        if let Some(instance) = self.terminal_view.instance_mut(id) {
+            instance.paste(text, ignore_bracketed);
+        }
+        self.sync_terminals_to_host();
+        cx.notify();
+    }
+
     /// terminal.clipboard.contribution.ts `_paste`: `shouldPasteTerminalText` may ask first (Paste, Paste as one
     /// line, Cancel, and "Do not ask me again" turning the warning to `never`), then the terminals take the focus and
     /// terminal `id` gets the text. Pending until the prompt is answered, as `_paste` awaits it.
     fn paste_into_terminal(&mut self, id: u32, text: String, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(bracketed) = self.terminal_view.instance(id).map(|instance| instance.term.mode().contains(TermMode::BRACKETED_PASTE)) else { return Outcome::done() };
-        let ignore_bracketed = self.setting("terminal.integrated.ignoreBracketedPasteMode") == true;
-        let lines = match crate::terminal::check_paste(&text, bracketed, &self.setting("terminal.integrated.enableMultiLinePasteWarning")) {
+        let (count, preview) = match crate::terminal::check_paste(&text, bracketed, &self.setting("terminal.integrated.enableMultiLinePasteWarning")) {
             crate::terminal::PasteCheck::Paste(text) => {
-                window.focus(&self.terminal_view.focus, cx);
-                if let Some(instance) = self.terminal_view.instance_mut(id) {
-                    instance.paste(&text, ignore_bracketed);
-                }
-                // terminalService.ts `onDidChangeActiveInstance`: a middle click made this terminal the active one.
-                self.sync_terminals_to_host();
-                cx.notify();
+                self.deliver_paste(id, &text, window, cx);
                 return Outcome::done();
             }
-            crate::terminal::PasteCheck::Ask(lines) => lines,
+            crate::terminal::PasteCheck::Ask { count, preview } => (count, preview),
         };
-        let (message, detail) = crate::terminal::paste_prompt(&lines);
+        let (message, detail) = crate::terminal::paste_prompt(count, &preview);
         let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, gpui::PromptLevel::Warning, &message, Some(&detail), &crate::terminal::PASTE_BUTTONS, Some("Do not ask me again"), cx);
         let (done, pending) = oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let text = match answer.await {
                 Ok((0, checked)) => Some((text, checked)),
-                Ok((1, checked)) => Some((lines.concat(), checked)),
+                Ok((1, checked)) => Some((crate::terminal::one_line(&text), checked)),
                 _ => None,
             };
             if let Some((text, checked)) = text {
@@ -1559,19 +1571,7 @@ impl Workbench {
                     if checked {
                         workbench.update_setting("terminal.integrated.enableMultiLinePasteWarning", json!("never"));
                     }
-                    // `this._ctx.instance.focus()` makes the paste's terminal the active one again, should another have
-                    // become active during the prompt. Without a prompt the target already is the active terminal.
-                    if workbench.terminal_view.instance(id).is_some() {
-                        workbench.terminal_view.set_active(id);
-                    }
-                    window.focus(&workbench.terminal_view.focus, cx);
-                    let ignore_bracketed = workbench.setting("terminal.integrated.ignoreBracketedPasteMode") == true;
-                    if let Some(instance) = workbench.terminal_view.instance_mut(id) {
-                        instance.paste(&text, ignore_bracketed);
-                    }
-                    // mainThreadTerminalService.ts `$acceptActiveTerminalChanged` for the focused terminal.
-                    workbench.sync_terminals_to_host();
-                    cx.notify();
+                    workbench.deliver_paste(id, &text, window, cx);
                 });
             }
             let _ = done.send(Ok(Value::Null));
@@ -1888,6 +1888,9 @@ impl Workbench {
         if event.button == MouseButton::Middle {
             if self.setting("terminal.integrated.middleClickBehavior") == "paste" {
                 drop(self.paste_clipboard_into_terminal(id, window, cx));
+            } else {
+                // terminalInstance.ts `focus()` tells the host about the active terminal.
+                self.sync_terminals_to_host();
             }
             return;
         }

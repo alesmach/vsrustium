@@ -286,21 +286,23 @@ fn multi_line_pastes_follow_the_paste_warning() {
     assert_eq!(check_paste("rm -rf ~\n", false, &auto), PasteCheck::Paste("rm -rf ~".into()), "a trailing newline does not run the command");
     assert_eq!(check_paste("a\r\n  ", false, &auto), PasteCheck::Paste("a".into()));
     assert_eq!(check_paste("a\nb", true, &auto), PasteCheck::Paste("a\nb".into()), "a bracketed paste does not ask");
-    assert_eq!(check_paste("a\r\nb", false, &auto), PasteCheck::Ask(vec!["a".into(), "b".into()]));
-    assert_eq!(check_paste("a\nb\r", false, &auto), PasteCheck::Ask(vec!["a".into(), "b\r".into()]), "a CR goes only with its LF");
-    assert_eq!(check_paste("a\n", true, &serde_json::json!("always")), PasteCheck::Ask(vec!["a".into(), "".into()]));
+    assert_eq!(check_paste("a\r\nb", false, &auto), PasteCheck::Ask { count: 2, preview: vec!["a".into(), "b".into()] });
+    assert_eq!(check_paste("a\nb\r", false, &auto), PasteCheck::Ask { count: 2, preview: vec!["a".into(), "b\r".into()] }, "a CR goes only with its LF");
+    assert_eq!(check_paste("a\n", true, &serde_json::json!("always")), PasteCheck::Ask { count: 2, preview: vec!["a".into(), "".into()] });
     assert_eq!(check_paste("a\nb", false, &serde_json::json!("never")), PasteCheck::Paste("a\nb".into()));
     assert_eq!(check_paste("a\nb", false, &serde_json::json!(false)), PasteCheck::Paste("a\nb".into()), "legacy false is never");
     assert_eq!(check_paste("a\nb", true, &serde_json::json!(true)), PasteCheck::Paste("a\nb".into()), "legacy true is auto");
     assert_eq!(check_paste("a\nb", true, &serde_json::json!("other")), PasteCheck::Paste("a\nb".into()), "an invalid value is auto");
-    assert_eq!(check_paste("a\n\u{85}", false, &auto), PasteCheck::Ask(vec!["a".into(), "\u{85}".into()]), "JavaScript's trim keeps U+0085");
+    assert_eq!(check_paste("a\n\u{85}", false, &auto), PasteCheck::Ask { count: 2, preview: vec!["a".into(), "\u{85}".into()] }, "JavaScript's trim keeps U+0085");
     assert_eq!(check_paste("a\n\u{feff}", false, &auto), PasteCheck::Paste("a".into()), "JavaScript's trim drops U+FEFF");
     let emoji: String = "😀".repeat(20);
-    assert_eq!(paste_prompt(&[emoji, "b".into()]).1, format!("Preview:\n{}…\nb", "😀".repeat(15)), "the cut counts UTF-16 units");
-    assert_eq!(paste_prompt(&[format!("a{}", "😀".repeat(20))]).1, format!("Preview:\na{}\u{fffd}…", "😀".repeat(14)), "a cut pair keeps its high surrogate");
+    assert_eq!(paste_prompt(2, &[emoji, "b".into()]).1, format!("Preview:\n{}…\nb", "😀".repeat(15)), "the cut counts UTF-16 units");
+    assert_eq!(paste_prompt(1, &[format!("a{}", "😀".repeat(20))]).1, format!("Preview:\na{}\u{fffd}…", "😀".repeat(14)), "a cut pair keeps its high surrogate");
     let lines: Vec<String> = ["1234567890123456789012345678901", "b", "c", "d"].map(String::from).into();
+    assert_eq!(check_paste("1\r\n2\n3\n4\n5", false, &auto), PasteCheck::Ask { count: 5, preview: vec!["1".into(), "2".into(), "3".into()] }, "the preview is the first three lines");
+    assert_eq!(one_line("a\r\nb\nc\rd\r\n"), "abc\rd", "`text.replace(/\\r?\\n/g, '')`");
     assert_eq!(
-        paste_prompt(&lines),
+        paste_prompt(4, &lines[..3]),
         ("Are you sure you want to paste 4 lines of text into the terminal?".into(), "Preview:\n123456789012345678901234567890…\nb\nc\n…".into())
     );
 }

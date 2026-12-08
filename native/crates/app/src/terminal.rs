@@ -818,12 +818,12 @@ fn strip_prompt_escapes(text: &str) -> String {
     non_printable.replace_all(&crate::tasks::problem_collector::strip_ansi(text), "").into_owned()
 }
 
-/// terminalClipboard.ts `shouldPasteTerminalText` before its prompt: what to paste without asking, else the lines
-/// to ask about.
+/// terminalClipboard.ts `shouldPasteTerminalText` before its prompt: what to paste without asking, else the number
+/// of lines to ask about and the first `PASTE_PREVIEW_LINES` of them.
 #[derive(Debug, PartialEq)]
 pub enum PasteCheck {
     Paste(String),
-    Ask(Vec<String>),
+    Ask { count: usize, preview: Vec<String> },
 }
 
 /// terminalClipboard.ts `shouldPasteTerminalText`: one line pastes; `terminal.integrated.enableMultiLinePasteWarning`
@@ -855,7 +855,12 @@ pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> 
             return PasteCheck::Paste(lines[0].to_owned());
         }
     }
-    PasteCheck::Ask(lines.into_iter().map(str::to_owned).collect())
+    PasteCheck::Ask { count: lines.len(), preview: lines.into_iter().take(PASTE_PREVIEW_LINES).map(str::to_owned).collect() }
+}
+
+/// terminalClipboard.ts `text.replace(/\r?\n/g, '')`: the text of a "Paste as one line".
+pub fn one_line(text: &str) -> String {
+    text.replace("\r\n", "").replace('\n', "")
 }
 
 /// terminalClipboard.ts `shouldPasteTerminalText`'s buttons, with their `&&` mnemonics: Paste, Paste as one line,
@@ -867,11 +872,11 @@ const PASTE_PREVIEW_LINES: usize = 3;
 /// terminalClipboard.ts `maxPreviewLineLength`, in UTF-16 code units as `line.length` and `line.slice` count.
 const PASTE_PREVIEW_LINE_LENGTH: usize = 30;
 
-/// terminalClipboard.ts `shouldPasteTerminalText`'s prompt: its message and the preview of the first
-/// `PASTE_PREVIEW_LINES` lines, each cut at `PASTE_PREVIEW_LINE_LENGTH`.
-pub fn paste_prompt(lines: &[String]) -> (String, String) {
+/// terminalClipboard.ts `shouldPasteTerminalText`'s prompt: its message for `count` lines and the preview of the
+/// first `PASTE_PREVIEW_LINES`, each cut at `PASTE_PREVIEW_LINE_LENGTH`.
+pub fn paste_prompt(count: usize, preview: &[String]) -> (String, String) {
     let mut detail = "Preview:".to_owned();
-    for line in lines.iter().take(PASTE_PREVIEW_LINES) {
+    for line in preview.iter().take(PASTE_PREVIEW_LINES) {
         detail.push('\n');
         if line.encode_utf16().count() <= PASTE_PREVIEW_LINE_LENGTH {
             detail.push_str(line);
@@ -891,10 +896,10 @@ pub fn paste_prompt(lines: &[String]) -> (String, String) {
         }
         detail.push('…');
     }
-    if lines.len() > PASTE_PREVIEW_LINES {
+    if count > PASTE_PREVIEW_LINES {
         detail.push_str("\n…");
     }
-    (format!("Are you sure you want to paste {} lines of text into the terminal?", lines.len()), detail)
+    (format!("Are you sure you want to paste {count} lines of text into the terminal?"), detail)
 }
 
 fn paste_data(text: &str, bracketed: bool) -> String {
