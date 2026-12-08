@@ -163,10 +163,14 @@ impl Workbench {
     /// paneCompositePart.ts `registry.onDidDeregister` of a container that was in `part`: without a container with an
     /// active view left the part hides; when the removed one was active, the default container opens, else the first
     /// one left. A hidden side bar does not open, but takes the container layout.ts `openViewContainer` falls back to
-    /// when it shows again, as the port keeps no last active id apart from the shown one.
+    /// when it shows again, as the port keeps no last active id apart from the shown one. A side bar left empty takes
+    /// Extensions, as `leave_moved_side_bar_container` does, since the port has no empty side bar to show.
     pub(super) fn view_container_deregistered(&mut self, part: Part, active: bool, cx: &mut Context<Self>) {
         let containers: Vec<&'static str> = self.bar_items(part).into_iter().map(|(id, _)| id).collect();
         let Some(&first) = containers.first() else {
+            if part == Part::SideBar && active {
+                self.side_bar_view = SideBarView::Extensions;
+            }
             return match part {
                 Part::Panel => self.hide_panel(cx),
                 _ => self.set_part_hidden(part, true, cx),

@@ -489,3 +489,29 @@ fn a_part_without_its_default_opens_its_first_container_and_hides_when_none_is_l
     cx.update(|window, cx| drop(window.draw(cx)));
     workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::AuxiliaryBar)));
 }
+
+/// A side bar left with no container hides; shown again it draws Extensions (`leave_moved_side_bar_container`'s
+/// fallback), not the container that went.
+#[gpui::test]
+fn a_side_bar_left_empty_by_a_removed_container_shows_extensions_again(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = removable_containers(cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for container in ["workbench.view.explorer", "workbench.view.search", "workbench.view.scm", "workbench.view.debug", crate::workbench::view_locations::TESTING_CONTAINER, crate::workbench::extensions_view::VIEWLET_ID] {
+            workbench.move_view_container(container, Part::Panel, window, cx);
+        }
+    });
+    run(&workbench, cx, "workbench.view.extension.portPanes");
+    workbench.read_with(cx, |workbench, _| {
+        let side_bar: Vec<_> = workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(side_bar, ["workbench.view.extension.portPanes", "workbench.view.extension.containersView"]);
+    });
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(Vec::new(), cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::SideBar)));
+    run(&workbench, cx, "workbench.action.toggleSidebarVisibility");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_part_visible(Part::SideBar));
+        assert_eq!(workbench.side_bar_view, SideBarView::Extensions);
+    });
+    assert!(cx.debug_bounds("pane-header-portPanes.first").is_none());
+}
