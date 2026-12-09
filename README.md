@@ -44,14 +44,14 @@ Release builds of both with default settings and the same built-in extensions, A
 ## Coverage
 
 <!-- coverage:start -->
-**478 of 556 items done (85%).** 438 of the 439 parts of VS Code 1.148.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 77 work items are still open: 7 for Linux, 35 for Windows, 35 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**492 of 556 items done (88%).** 438 of the 439 parts of VS Code 1.148.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 63 work items are still open: 7 for Linux, 35 for Windows, 21 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 438
     "Works, with open gaps" : 1
-    "Work items still open" : 77
+    "Work items still open" : 63
     "Left out on purpose" : 155
 ```
 
@@ -80,7 +80,7 @@ pie showData
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
 | M24 Windows | 1 | 35 | `░░░░░░░░░░░░░░░░░░░░` 2% |
-| M21 uplift | 19 | 35 | `███████░░░░░░░░░░░░░` 35% |
+| M21 uplift | 33 | 21 | `████████████░░░░░░░░` 61% |
 | M23 Linux | 20 | 7 | `██████████████░░░░░░` 74% |
 
 </details>

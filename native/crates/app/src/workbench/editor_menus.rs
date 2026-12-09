@@ -162,6 +162,16 @@ impl Workbench {
         self.show_context_menu(MenuId::EditorContext, &context, point_anchor(pointer), vec![uri], window, cx);
     }
 
+    /// A right click at x `layout_x` of model line `line`: on injected text (inlay hints, ghost text), which is not
+    /// part of the document, no menu shows and the selection stays (contextmenu.ts `_onContextMenu`).
+    pub(super) fn show_text_context_menu(&mut self, line: usize, layout_x: f32, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let layout = self.editors.active().expect("text is clickable only with an editor open").line_layout(line);
+        if layout.on_injection(layout_x) {
+            return;
+        }
+        self.show_editor_context_menu(line, layout.model_visible(layout_x), pointer, window, cx);
+    }
+
     /// `ShowContextMenu` (Shift+F10): `MenuId.EditorContext` below the cursor, which stays where it is; not with
     /// `editor.contextmenu` off.
     pub(super) fn show_editor_context_menu_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
