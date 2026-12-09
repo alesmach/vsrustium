@@ -1185,7 +1185,7 @@ impl Workbench {
         }
         let at = at.min(kept.len());
         kept.splice(at..at, moved);
-        self.update_workspace_folders(0, kept.len(), kept, window, cx)
+        self.update_workspace_folders(0, kept.len(), kept, false, window, cx)
     }
 
     /// The tree below its last row. A drop there has no target row (explorerViewer.ts `drop`), so it goes into the
