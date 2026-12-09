@@ -204,6 +204,8 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     // actions.ts 1.148.0: Toggle Files is a split button, on `actionBar.toggledBackground` while the list shows, whose
     // dropdown lists the view modes and the sides but not Toggle Files.
     assert!(cx.debug_bounds("split-button-primary-multiDiffEditor.toggleFileList").is_some(), "Toggle Files is the primary");
+    let (split, toggle) = (cx.debug_bounds("split-editor").unwrap(), cx.debug_bounds("split-button-MultiDiffEditorFileListToggle").unwrap());
+    assert!(split.right() <= toggle.left(), "Split Editor (order 100000) comes before Toggle Files (100001): {split:?} {toggle:?}");
     let chevron = cx.debug_bounds("split-button-dropdown-MultiDiffEditorFileListToggle").unwrap().center();
     cx.simulate_click(chevron, gpui::Modifiers::none());
     cx.run_until_parked();
