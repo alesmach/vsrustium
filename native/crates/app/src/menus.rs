@@ -564,7 +564,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.install.anotherVersion", "Install Specific Version...", "0_install", 3., Some("extensionStatus == 'uninstalled' && isGalleryExtension && isExtensionAllowed && !extensionDisallowInstall"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.copyExtension", "Copy", "1_copy", 0., None, None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.copyExtensionId", "Copy Extension ID", "1_copy", 0., None, None),
-    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyLink", "Copy Link", "1_copy", 0., Some("isGalleryExtension && galleryHasExtensionLink"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyLink", "Copy Link", "1_copy", 0., Some("extensionHasGalleryLink"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.configure", "Settings", "2_configure", 1., Some("extensionStatus == 'installed' && extensionHasConfiguration"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.configureKeybindings", "Keyboard Shortcuts", "2_configure", 2., Some("extensionStatus == 'installed' && extensionHasKeybindings"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.ignoreRecommendation", "Ignore Recommendation", "3_recommendations", 1., Some("isExtensionRecommended"), None),
