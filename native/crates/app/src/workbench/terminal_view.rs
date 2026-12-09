@@ -1353,6 +1353,7 @@ impl Workbench {
                     TERMINAL_VIEW_ID,
                     "single-tab",
                     div()
+                        .debug_selector(|| "terminal-single-tab".into())
                         .id("terminal-single-tab")
                         .h(px(22.))
                         .px(px(4.))
@@ -1365,6 +1366,8 @@ impl Workbench {
                         .text_color(self.foreground_or("foreground"))
                         .hover(|tab| tab.bg(self.color("toolbar.hoverBackground")))
                         .child(title)
+                        // terminalView.ts: the single tab's DRAG_START puts the active instance in the transfer.
+                        .when_some(active, |tab, instance| self.terminal_drag(tab, instance.id, cx))
                         .on_click(cx.listener(|workbench, _, window, cx| {
                             workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
                         })),
@@ -2092,6 +2095,8 @@ impl Workbench {
                         cx.notify();
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_tab_right_click(id, event.position, window, cx)));
+                // terminalTabsList.ts `TerminalTabsDragAndDrop.onDragStart`: the row drags out as its terminal.
+                let row = self.terminal_drag(row, id, cx);
                 list = list.child(row);
             }
         }
