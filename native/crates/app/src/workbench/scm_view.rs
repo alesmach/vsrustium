@@ -1055,19 +1055,23 @@ impl Workbench {
         let actions = self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx).gap(px(2.));
         let key = (provider.handle, group.handle);
         let selected = self.scm.selected == Some((provider.handle, group.handle, None));
-        // countBadge.css under fontRamp.css: 19px high and wide at least, 10px text, 6px after the actions; scm.css
-        // 1.148.0: `padding-inline: calc((spacing-size160 - 1ch) / 2)` and tabular digits; modernUI padding.css: a
-        // `spacing-size40` right margin over scm.css's 3px.
+        // countBadge.css under fontRamp.css: 19px high, 10px text, 6px after the actions; scm.css 1.148.0: a box of
+        // `padding-inline: calc((spacing-size160 - 1ch) / 2)` around tabular digits, with a circle at least 19px wide
+        // centered on it (`::before`), which overflows the box of one digit; modernUI padding.css: a `spacing-size40`
+        // right margin over scm.css's 3px.
         let badge_selector = format!("scm-group-count-{}-{}", provider.handle, group.handle);
+        let count = group.resources.len().to_string();
         let digit_width = super::panel::text_width("0", 10., window);
+        let box_width = 16. - digit_width + digit_width * count.len() as f32;
+        let circle_width = box_width.max(19.);
+        let overflow = (circle_width - box_width) / 2.;
         let badge = div()
             .debug_selector(move || badge_selector)
             .flex_none()
-            .ml(px(6.))
-            .mr(px(4.))
-            .min_w(px(19.))
+            .ml(px(6. - overflow))
+            .mr(px(4. - overflow))
+            .w(px(circle_width))
             .h(px(19.))
-            .px(px((16. - digit_width) / 2.))
             .rounded_full()
             .flex()
             .items_center()
@@ -1077,7 +1081,7 @@ impl Workbench {
             .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
             .bg(self.color("badge.background"))
             .text_color(self.color("badge.foreground"))
-            .child(group.resources.len().to_string());
+            .child(count);
         let id = gpui::SharedString::from(format!("scm-group-{}-{}", provider.handle, group.handle));
         let menu_context = context.clone();
         let menu_args = vec![Self::group_arg(provider, group)];
