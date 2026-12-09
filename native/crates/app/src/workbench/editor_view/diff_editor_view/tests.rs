@@ -400,6 +400,35 @@ fn switch_side_moves_the_focus_and_the_selection_to_the_other_side(cx: &mut Test
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// diffEditorEditors.ts `isInDiffLeftEditor` and `isInDiffRightEditor`: git 1.148.0 hides its stage, unstage and
+/// revert selected-ranges title actions while the original side has the focus.
+#[gpui::test]
+fn the_diff_side_keys_hide_the_scm_selected_ranges_actions_on_the_original_side(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-side-keys", cx);
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("VSCODE_SRC")).join("extensions/git/package.json")).unwrap()).unwrap();
+    let stage = manifest["contributes"]["menus"]["editor/title"].as_array().unwrap().iter().find(|item| item["command"] == "git.stageSelectedRanges" && item["when"].as_str().unwrap().contains("resourceScheme == file")).unwrap();
+    let when = crate::contextkey::Expr::deserialize(stage["when"].as_str().unwrap()).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    let keys = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            match command {
+                "blur" => window.blur(cx),
+                _ => drop(workbench.execute_command(command, vec![], window, cx)),
+            }
+            let mut context = workbench.key_context(window);
+            context.extend([("config.git.enabled".to_string(), json!(true)), ("gitOpenRepositoryCount".to_string(), json!(1)), ("resourceScheme".to_string(), json!("file")), ("isSessionsWindow".to_string(), json!(false))]);
+            (context["isInDiffLeftEditor"].clone(), context["isInDiffRightEditor"].clone(), when.evaluate(&context))
+        })
+    };
+    assert_eq!(keys("workbench.action.compareEditor.focusSecondarySide", cx), (json!(true), json!(false), false));
+    assert_eq!(keys("workbench.action.compareEditor.focusPrimarySide", cx), (json!(false), json!(true), true));
+    assert_eq!(keys("blur", cx), (json!(false), json!(false), true), "both keys clear on blur");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// diffEditorEditors.ts and diffEditorViewZones.ts: the original side is a code editor with its own removed line
 /// decorations and alignment zones, and a wheel over it scrolls both sides.
 #[gpui::test]

@@ -269,11 +269,14 @@ impl Workbench {
         if self.editor_groups.drawing_inactive {
             return actions;
         }
-        actions.extend(self.editor_title_actions(bar, window, cx));
-        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+        let mut ordered = self.editor_title_actions(bar, window, cx);
+        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
             workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
         }));
-        actions.push(self.title_action(bar, "split", split, cx));
+        // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
+        ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        actions.extend(ordered.into_iter().map(|(_, element)| element));
         actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
         actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
@@ -410,11 +413,12 @@ impl Workbench {
 
     /// The `navigation` group of `MenuId.EditorTitle` by order: the diff editor's built-in actions and the
     /// extensions' `editor/title` items, run with the active editor's resource.
-    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<(f64, gpui::AnyElement)> {
         let mut items = self.diff_title_actions(cx);
         let mut context = self.key_context(window);
-        // A notebook's cell editors keep `editorLangId` in their own scoped context, which the title does not see.
-        if self.active_notebook_editor().is_some() {
+        // A notebook's cell editors and a multi diff's file sides keep `editorLangId` in their own scoped context, which
+        // the title does not see.
+        if self.active_notebook_editor().is_some() || self.editors.active_multi_diff().is_some() {
             context.remove("editorLangId");
         }
         // A focused comment editor's or peek preview's language is in its own scoped context; the title sees the pane's editor.
@@ -464,16 +468,16 @@ impl Workbench {
                     let button = self.submenu_button(*submenu, Some(&crate::menus::CommandIcon::Codicon("gear".into())), item.title.clone(), context.clone(), Vec::new(), foreground, cx);
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
-                crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::EditorTitleRun, .. } => {
-                    if let Some(button) = self.split_button(*submenu, item.title.clone(), &context, resource.clone(), foreground, cx) {
+                crate::menus::Entry::Submenu { submenu: submenu @ (crate::menus::MenuId::EditorTitleRun | crate::menus::MenuId::MultiDiffEditorFileListToggle), .. } => {
+                    let exclude_primary = *submenu == crate::menus::MenuId::MultiDiffEditorFileListToggle;
+                    if let Some(button) = self.split_button(*submenu, item.title.clone(), exclude_primary, &context, resource.clone(), foreground, cx) {
                         actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                     }
                 }
                 crate::menus::Entry::Submenu { .. } => {}
             }
         }
-        actions.sort_by(|a, b| a.0.total_cmp(&b.0));
-        actions.into_iter().map(|(_, element)| element).collect()
+        actions
     }
 
     /// `--modern-ui-connected-tab-strip-background` (connectedEditorTabs.ts): the connected tabs background,

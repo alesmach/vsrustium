@@ -151,12 +151,16 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         }
         ("MainThreadWorkspace", "$loadCertificates") => (Forwarded, |workbench, _, _, cx| workbench.load_certificates(cx)),
         ("MainThreadWorkspace", "$lookupAuthorization") => (Forwarded, |workbench, request, window, cx| workbench.lookup_authorization(&arg(&request, 0), window, cx)),
+        ("MainThreadWorkspace", "$getWorkspaceFolderLocations") => (Forwarded, |workbench, _, _, _| {
+            let workspace = workbench.workspace().cloned();
+            workbench.host.request_workspace_folder_locations(workspace.as_ref());
+            Outcome::done()
+        }),
         ("MainThreadWorkspace", "$resolveProxy") => (Forwarded, |workbench, request, _, cx| workbench.resolve_proxy(&arg(&request, 0), cx)),
         ("MainThreadWorkspace", "$lookupKerberosAuthorization") => (Forwarded, |workbench, request, _, cx| workbench.lookup_kerberos_authorization(&arg(&request, 0), cx)),
         (
             "MainThreadWorkspace",
             "$checkExists"
-            | "$getWorkspaceFolderLocations"
             | "$registerCanonicalUriProvider"
             | "$unregisterCanonicalUriProvider"
             | "$registerEditSessionIdentityProvider"

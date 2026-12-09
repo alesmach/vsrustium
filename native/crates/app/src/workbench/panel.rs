@@ -1048,7 +1048,7 @@ fn overflow_action_size(part: Part) -> f32 {
     }
 }
 
-fn text_width(text: &str, size: f32, window: &Window) -> f32 {
+pub(super) fn text_width(text: &str, size: f32, window: &Window) -> f32 {
     let run = TextRun { len: text.len(), font: window.text_style().font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(text.to_string().into(), px(size), &[run], None).width)
 }
