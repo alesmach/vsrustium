@@ -165,7 +165,7 @@ impl Workbench {
         let actions = self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), self.foreground_or("sideBar.foreground"), cx).gap(gpui::px(4.)).into_any_element();
         let handle = pane.and_then(|pane| pane.handle.as_deref());
         // The part the pane is in, whose background shows through the page as the pane headers take it (view_panes.rs).
-        let in_panel = self.view_container_of_view(id).is_some_and(|container| self.container_location(&container) == super::layout::Part::Panel);
+        let in_panel = self.movable_view(id).is_some_and(|view| self.container_location(self.view_container(&view)) == super::layout::Part::Panel);
         let background = self.color(if in_panel { "panel.background" } else { "sideBar.background" });
         ViewPane {
             id,
