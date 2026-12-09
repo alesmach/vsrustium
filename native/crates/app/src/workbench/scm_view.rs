@@ -1185,9 +1185,14 @@ impl Workbench {
             .child(div().flex_none().whitespace_nowrap().when(resource.strike_through, |name| name.line_through()).child(name))
             .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(folder))
             .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
-            // scm.css `.monaco-icon-label::after`: a centered 16px box 5px after the label, at fontRamp.css's 11px.
+            // scm.css `.monaco-icon-label::after`: a centered 16px box 5px after the label, at fontRamp.css's 11px; 1.148.0
+            // `alignBadgeLastCharacter` centers only the last character there, the text before it on its left.
             .children(letter.map(|(letter, color)| {
-                div().flex_none().w(px(16.)).ml(px(5.)).flex().justify_center().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter)
+                let badge = div().flex_none().ml(px(5.)).flex().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color);
+                match super::file_decorations::split_badge_last_character(&letter) {
+                    Some((prefix, last)) => badge.whitespace_nowrap().children((!prefix.is_empty()).then_some(prefix)).child(div().flex_none().w(px(16.)).flex().justify_center().child(last)),
+                    None => badge.min_w(px(16.)).justify_center().whitespace_nowrap().child(letter),
+                }
             }))
     }
 
