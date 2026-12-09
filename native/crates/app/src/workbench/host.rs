@@ -19,7 +19,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::command_line::{CommandLine, FileToOpen, FilesToOpen};
 use super::lifecycle::ShutdownReason;
-use super::workspace_actions::Openable;
+use super::workspace_actions::{OpenConfig, Openable};
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
@@ -109,6 +109,12 @@ impl Workbench {
     /// place, as the reference renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded
     /// empty window keeps its backups.
     pub(super) fn relaunch(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.relaunch_with(reason, folder, files, &OpenConfig::default(), window, cx)
+    }
+
+    /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
+    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
             let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && folder.is_none());
@@ -116,6 +122,7 @@ impl Workbench {
             // resolves its own.
             let transient = workbench.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| current.is_transient);
             let profile = match (reason == ShutdownReason::Reload, transient) {
+                _ if forced_profile.is_forced() => forced_profile,
                 (true, Some(current)) => CliProfile { name: Some(current.name.clone()), temp: false, ..workbench.cli_profile.clone() },
                 (true, None) => workbench.cli_profile.clone(),
                 (false, _) => Default::default(),
@@ -126,7 +133,7 @@ impl Workbench {
                 true => (workbench.development.clone(), workbench.extension_host_debug.clone()),
                 false => Default::default(),
             };
-            let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, ..WindowRequest::default() };
+            let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
@@ -353,18 +360,20 @@ pub(super) fn open_new_window(path: Option<PathBuf>, cx: &mut App) {
 }
 
 /// `open_new_window` for a command line, with its `--profile` or `--profile-temp` and the files to open in it.
-pub(super) fn open_command_line_window(path: Option<PathBuf>, mut files: FilesToOpen, profile: CliProfile, cx: &mut App) {
-    let mut request = WindowRequest { profile, ..WindowRequest::default() };
-    match path.map(Openable::of) {
+pub(super) fn open_command_line_window(path: Option<PathBuf>, files: FilesToOpen, profile: CliProfile, cx: &mut App) {
+    open_window_request(path.map(Openable::of), WindowRequest { files, profile, ..WindowRequest::default() }, cx);
+}
+
+/// `open_new_window` of an already classified `openable`, with `request`'s files, profile and recent entry.
+pub(super) fn open_window_request(openable: Option<Openable>, mut request: WindowRequest, cx: &mut App) {
+    match openable {
         Some(Openable::Workspace(path)) => request.workspace = Some(config::workspace::Workspace::open(path)),
-        Some(Openable::File(path)) => files.open.insert(0, FileToOpen { path, line: None, column: None }),
+        Some(Openable::File(path)) => request.files.open.insert(0, FileToOpen { path, line: None, column: None }),
         None => {}
     }
-    request.files = files;
     cx.defer(move |cx| {
         let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].path.clone()));
-        let windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
-        let existing = windows.filter(|_| location.is_some()).find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location() == location));
+        let existing = location.and_then(|location| window_on(&location, None, cx));
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(request.files, None, window, cx);
@@ -377,6 +386,21 @@ pub(super) fn open_command_line_window(path: Option<PathBuf>, mut files: FilesTo
             None => tests::open_request_window(request, cx),
         }
     });
+}
+
+/// windowsMainService.ts `findWindowOnWorkspaceOrFolder`: the window, other than `skip`, whose folder or
+/// workspace file is `location`.
+pub(super) fn window_on(location: &Path, skip: Option<gpui::AnyWindowHandle>, cx: &App) -> Option<WindowHandle<Workbench>> {
+    let mut windows = cx.windows().into_iter().filter(|handle| Some(*handle) != skip).filter_map(|handle| handle.downcast::<Workbench>());
+    windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location().is_some_and(|open| same_location(&open, location))))
+}
+
+/// `extUriBiasedIgnorePathCase.isEqual` of two workspace locations: ignoring case on Windows and macOS.
+pub(super) fn same_location(a: &Path, b: &Path) -> bool {
+    match cfg!(any(windows, target_os = "macos")) {
+        true => a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase(),
+        false => a == b,
+    }
 }
 
 /// extensionHostDebugIpc.ts and windowsMainService.ts `openExtensionDevelopmentHostWindow`: the window on the same
