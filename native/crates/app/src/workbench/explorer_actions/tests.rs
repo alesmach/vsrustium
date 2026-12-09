@@ -541,7 +541,7 @@ fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
+    std::fs::write(&file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three", "name": "Third" }] }"#).unwrap();
     let workspace = Workspace::open(file.clone());
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -565,11 +565,35 @@ fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     // The first folder stays: changing it restarts the extension host.
     assert_eq!(drag(point(px(120.), px(151.)), point(px(120.), px(121.)), cx), Some((Some("two".into()), false)));
-    assert_eq!(folders(cx), ["one", "three", "two"]);
+    assert_eq!(folders(cx), ["one", "Third", "two"]);
     assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(400.)), cx), Some((None, true)));
-    assert_eq!(folders(cx), ["one", "two", "three"]);
+    assert_eq!(folders(cx), ["one", "two", "Third"]);
     assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(158.)), cx), Some((Some("three".into()), true)));
-    assert_eq!(folders(cx), ["one", "three", "two"]);
+    assert_eq!(folders(cx), ["one", "Third", "two"]);
+    // `confirmDragAndDrop` names the dragged root by its workspace folder.
+    workbench.update(cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&serde_json::json!("custom")), config::service::Target::User, None, &[]).unwrap();
+    });
+    drag(point(px(120.), px(129.)), point(px(120.), px(400.)), cx);
+    let message = workbench.read_with(cx, |workbench, _| workbench.dialogs.first().map(|shown| shown.dialog.message.clone()));
+    assert_eq!(message.as_deref(), Some("Are you sure you want to change the order of root folder 'Third' in your workspace?"));
+    // Cancel.
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `onContextMenu`: below the rows of a single folder the menu acts on that folder, as on its row.
+#[gpui::test]
+fn the_empty_space_menu_of_a_single_folder_takes_the_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-empty-space-menu", cx);
+    let args = |stat: Option<&Path>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(stat, gpui::Point::default(), window, cx));
+        workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("a context menu shows").args[0].clone())
+    };
+    let root = args(Some(&dir), cx);
+    assert_eq!(args(None, cx), root);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

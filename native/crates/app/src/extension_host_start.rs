@@ -323,6 +323,9 @@ mod tests {
                 break;
             }
         }
+        // An event of a left out file would come with the same batch or soon after.
+        std::thread::sleep(Duration::from_millis(200));
+        events.extend(main_thread.take_events().iter().map(Value::to_string));
         std::fs::remove_dir_all(&root).unwrap();
         let reported: Vec<&str> = ["in-folder.txt", "in-kept.txt", "in-excluded.txt", "in-vfs.txt"].into_iter().filter(|name| events.contains(name)).collect();
         assert_eq!(reported, ["in-folder.txt", "in-kept.txt"], "not the folder's excluded pattern, nothing under the vfs path: {events}");
