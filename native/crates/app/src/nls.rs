@@ -70,6 +70,10 @@ fn unescape(literal: &str) -> String {
 /// `localize` of the call `key` (`module#key`) names: the pack's text for it, else `english`; with no key, the
 /// English message's text.
 pub fn localize_key<'a>(key: Option<&str>, english: &'a str) -> Cow<'a, str> {
+    #[cfg(test)]
+    if let (Some(key), Some(contents)) = (key, test_pack::CONTENTS.with_borrow(Clone::clone)) {
+        return Cow::Owned(keyed(&contents, key, english).into_owned());
+    }
     match (key, CONTENTS.get()) {
         (None, _) => localize(english),
         (Some(key), Some(contents)) => keyed(contents, key, english),
@@ -81,6 +85,10 @@ pub fn localize_key<'a>(key: Option<&str>, english: &'a str) -> Cow<'a, str> {
 /// or view container id; port/tools/ref-commands `nlsKeys`), else `english`: a title the reference has no call for,
 /// such as a folder's name or an extension's view, stays as it is.
 pub fn localize_in<'a>(scope: &str, english: &'a str) -> Cow<'a, str> {
+    #[cfg(test)]
+    if let Some(contents) = test_pack::CONTENTS.with_borrow(Clone::clone) {
+        return Cow::Owned(scoped(&contents, scope, english).into_owned());
+    }
     match CONTENTS.get() {
         Some(contents) => scoped(contents, scope, english),
         None => Cow::Borrowed(english),
@@ -166,6 +174,33 @@ pub fn write_argv_locale(argv_file: &Path, locale: Option<&str>, options: impl F
         std::fs::create_dir_all(folder)?;
     }
     std::fs::write(argv_file, apply_edits(&content, &edits))
+}
+
+/// A language pack for tests: the window's pack is a process-wide `OnceLock`, set once at startup.
+#[cfg(test)]
+pub mod test_pack {
+    use std::cell::RefCell;
+
+    use serde_json::Value;
+
+    thread_local! {
+        pub(super) static CONTENTS: RefCell<Option<Value>> = const { RefCell::new(None) };
+    }
+
+    /// Answers `localize_key` and `localize_in` from the pack's `contents` on this thread (gpui tests run on one)
+    /// until the guard drops.
+    pub fn set(contents: Value) -> impl Drop {
+        CONTENTS.set(Some(contents));
+        Reset
+    }
+
+    struct Reset;
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CONTENTS.set(None);
+        }
+    }
 }
 
 #[cfg(test)]
