@@ -61,7 +61,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/update.rs` | `NSProcessInfo` activity token | The token is the one `beginActivity` returned. |
 | `app/src/update/install.rs` | libc `access`, `kill` with signal 0 | A NUL-terminated path. Signal 0 only tests for the process. |
 | `app/src/webview/linux.rs` | WebKitGTK and GTK through `ffi`, X11 | GTK calls on the GTK thread. Boxed callback data is taken back once. |
-| `app/src/webview/macos.rs` | WKWebView, its scheme and message handlers, three Objective-C classes, a method swizzle | Main thread. WebKit retains the handlers. A scheme task is answered only before WebKit stops it. The swizzled method keeps the original signature. |
+| `app/src/webview/macos.rs` | WKWebView, its scheme and message handlers, three Objective-C classes, a method swizzle, a WKWebView attached as a GPUI `NativeView` | Main thread. WebKit retains the handlers. A scheme task is answered only before WebKit stops it. The swizzled method keeps the original signature. An attached view is in no other hierarchy, and GPUI alone sets its frame, hidden state and superview. |
 | `app/src/webview/windows.rs` | WebView2 through COM, child windows | The controller and its window are used on their thread while the webview lives. |
 | `app/src/win32.rs` | Window style and z-order of an `HWND` | The window is alive. |
 | `app/src/workbench/accessibility.rs` | Two `NSApplication` accessibility methods replaced at run time | The replacements have the signatures of the originals and call them for other attributes. |

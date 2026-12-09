@@ -504,7 +504,7 @@ fn prepare_piece(original: &str) -> PreparedQueryPiece {
 }
 
 /// JavaScript's `\s`.
-fn is_js_whitespace(c: char) -> bool {
+pub(crate) fn is_js_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 

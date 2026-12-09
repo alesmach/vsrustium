@@ -259,28 +259,42 @@ impl Workbench {
 
     /// The body of a webview editor: an empty box the native view is placed over once laid out.
     pub(super) fn webview_editor_body(&self, editor: &OpenEditor) -> Div {
-        self.webview_body(|panel| panel.shows(editor))
+        self.webview_body(|panel| panel.shows(editor), self.color("editor.background"))
     }
 
-    /// The box the webview of the first matching panel is placed over.
-    pub(super) fn webview_body(&self, matches: impl Fn(&WebviewPanel) -> bool) -> Div {
+    /// The box the webview of the first matching panel shows in: its element where GPUI draws the view as one, else
+    /// the native view placed over the box. `background` is the color of the part the box is in, which upstream's
+    /// transparent iframe shows through: an element's view is composited beneath GPUI, so the window's background,
+    /// given that color, shows through the page instead.
+    pub(super) fn webview_body(&self, matches: impl Fn(&WebviewPanel) -> bool, background: gpui::Rgba) -> Div {
         let panel = self.webview_panels.panels.iter().find(|panel| matches(panel));
-        let view = panel.filter(|panel| !panel.covered).and_then(|panel| panel.webview.as_ref()).map(Webview::view);
+        let webview = panel.filter(|panel| !panel.covered).and_then(|panel| panel.webview.as_ref());
+        let element = webview.and_then(Webview::element);
+        let view = webview.filter(|_| element.is_none()).map(Webview::view);
         let placed = panel.map(|panel| panel.bounds.clone());
-        div().flex_1().min_h_0().child(
-            canvas(
-                move |bounds, window, _| {
-                    if let Some(view) = &view {
-                        webview::place(view, window, bounds);
-                    }
-                    if let Some(placed) = &placed {
-                        placed.set(bounds);
-                    }
-                },
-                |_, _, _, _| {},
+        let shown = element.clone();
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        if let Some(view) = &view {
+                            webview::place(view, window, bounds);
+                        }
+                        if let Some(shown) = &shown {
+                            shown.set_background(background, cx);
+                        }
+                        if let Some(placed) = &placed {
+                            placed.set(bounds);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
+            .children(element.map(|element| div().absolute().top_0().left_0().size_full().child(element)))
     }
 
     /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
@@ -430,7 +444,7 @@ impl Workbench {
         let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
         let styles = self.webview_styles();
         let panel = self.webview_panel_mut(handle).expect("a shown panel");
-        let mut webview = Webview::new(window, &panel.handle, &panel.origin, &panel.extension_id, pre, local_resource_roots(&panel.content_options), events);
+        let mut webview = Webview::new_element(window, cx, &panel.handle, &panel.origin, &panel.extension_id, pre, local_resource_roots(&panel.content_options), events);
         webview.send("styles", styles);
         panel.webview = Some(webview);
         panel.update_content();
@@ -521,6 +535,11 @@ impl Workbench {
                 if its_menu_open {
                     return;
                 }
+                // An element's view has the keyboard while its focus handle is focused, which the press into it or
+                // `focus_webview_panel` moved there; blurring GPUI would take the keyboard back.
+                if panel.webview.as_ref().is_some_and(|webview| webview.element().is_some()) {
+                    return;
+                }
                 // The webview has the keyboard; GPUI's elements lose the focus, as the iframe's focus blurs them.
                 if let Some(webview) = &panel.webview {
                     webview.take_keyboard();
@@ -528,8 +547,11 @@ impl Workbench {
                 window.blur(cx);
             }
             "did-keydown" => {
+                // An element's view leaves GPUI each key its page did not prevent, and GPUI dispatches that from the
+                // element: dispatching it here too would run its binding twice (Cmd+W would close two editors).
+                let element = panel.webview.as_ref().is_some_and(|webview| webview.element().is_some());
                 // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
-                if let Some(keystroke) = keystroke(&data) {
+                if let Some(keystroke) = keystroke(&data).filter(|_| !element || prevented_by_host_page(&data)) {
                     window.defer(cx, move |window, cx| {
                         window.dispatch_keystroke(keystroke, cx);
                     });
@@ -537,14 +559,21 @@ impl Workbench {
             }
             "find-focus" => {
                 panel.find_focused = data["focused"] == true;
+                // show_find's take_keyboard reaches an element's view only while its focus handle is focused.
                 if panel.find_focused {
-                    window.blur(cx);
+                    match panel.webview.as_ref().and_then(|webview| webview.focus_handle(cx)) {
+                        Some(focus) => window.focus(&focus, cx),
+                        None => window.blur(cx),
+                    }
                 }
             }
             "find-hidden" => {
                 (panel.find_visible, panel.find_focused) = (false, false);
                 // `WebviewFindWidget.hide` gives the focus back to the webview.
                 if let Some(webview) = &mut panel.webview {
+                    if let Some(focus) = webview.focus_handle(cx) {
+                        window.focus(&focus, cx);
+                    }
                     webview.focus();
                 }
             }
@@ -588,7 +617,11 @@ impl Workbench {
     /// Focuses the panel's webview, or does once it is created on the next render.
     pub(super) fn focus_webview_panel(&mut self, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_panels(window, cx);
-        window.blur(cx);
+        // An element's view takes the keyboard with its own focus handle; another takes it from a blurred GPUI.
+        match self.webview_panel_mut(handle).and_then(|panel| panel.webview.as_ref()).and_then(|webview| webview.focus_handle(cx)) {
+            Some(focus) => window.focus(&focus, cx),
+            None => window.blur(cx),
+        }
         if let Some(webview) = self.webview_panel_mut(handle).and_then(|panel| panel.webview.as_mut()) {
             webview.focus();
         }
@@ -889,6 +922,16 @@ fn webview_origin(view_type: &str, extension_id: &str) -> String {
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
 }
 
+/// index.html `handleInnerKeydown` with `onElectron` (`host_page_url` asks for it): the keys whose default it prevents,
+/// undo and redo, print, find, save, copy, cut and paste. WebKit keeps a key whose default was prevented, so an element's
+/// view leaves GPUI only the others.
+fn prevented_by_host_page(data: &Value) -> bool {
+    let meta = data["ctrlKey"] == true || data["metaKey"] == true;
+    let key_code = data["keyCode"].as_u64().unwrap_or_default();
+    // keyCode of Z, Y, P, F, S, C, V, X; 45 is Insert, Shift+Insert pastes.
+    (meta && [90, 89, 80, 70, 83, 67, 86, 88].contains(&key_code)) || (data["shiftKey"] == true && key_code == 45)
+}
+
 /// A `did-keydown` from the host page as the keystroke GPUI would have seen: index.html forwards the keys its
 /// frame does not handle, which upstream go to the workbench's keybinding service.
 pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
@@ -933,6 +976,19 @@ mod tests {
         assert_eq!(parsed(event("ArrowUp", "ArrowUp", false, false)), Some("up".into()));
         assert_eq!(parsed(event("Escape", "Escape", false, false)), Some("escape".into()));
         assert_eq!(parsed(event("Shift", "ShiftLeft", false, true)), None);
+    }
+
+    #[test]
+    fn host_page_prevents_only_its_editing_keys() {
+        let key = |code: u64, ctrl: bool, meta: bool, shift: bool| prevented_by_host_page(&json!({ "keyCode": code, "ctrlKey": ctrl, "metaKey": meta, "shiftKey": shift }));
+        for code in [90, 89, 80, 70, 83, 67, 86, 88] {
+            assert!(key(code, false, true, false) && key(code, true, false, false), "keyCode {code}");
+            assert!(!key(code, false, false, false), "keyCode {code} without a modifier");
+        }
+        assert!(key(45, false, false, true));
+        assert!(!key(45, false, false, false));
+        // Cmd+B, Cmd+W and F1 go back through WebKit, which GPUI dispatches from the element.
+        assert!(!key(66, false, true, false) && !key(87, false, true, false) && !key(112, false, false, false));
     }
 
     #[gpui::test]

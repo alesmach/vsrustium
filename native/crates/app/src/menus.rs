@@ -1450,8 +1450,9 @@ pub fn compare_menu_items(a: &MenuItem, b: &MenuItem) -> Ordering {
     a.order.total_cmp(&b.order).then_with(|| locale_compare(&a.title, &b.title))
 }
 
-/// labels.ts `mnemonicMenuLabel` on macOS: mnemonics are dropped.
+/// labels.ts `mnemonicMenuLabel` on macOS, and `mnemonicButtonLabel`'s `withoutMnemonic`: mnemonics are dropped.
+/// `/\(&&\w\)|&&/g`'s JavaScript `\w` is ASCII, so `(&&Ж)` keeps its parentheses.
 pub fn mnemonic_menu_label(label: &str) -> String {
-    static MNEMONIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(&&\w\)|&&").expect("valid pattern"));
+    static MNEMONIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(&&[A-Za-z0-9_]\)|&&").expect("valid pattern"));
     MNEMONIC.replace_all(label, "").into_owned()
 }
