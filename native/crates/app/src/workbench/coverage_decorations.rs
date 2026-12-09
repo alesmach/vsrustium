@@ -255,7 +255,7 @@ impl Workbench {
             }
             let content = PartContent::Markdown(vec![json!({ "value": describe(details, range.detail, range.branch, lines) })]);
             let (start, end) = (Position::new(range.start.0, range.start.1), Position::new(range.end.0, range.end.1));
-            parts.push(Part { participant: Participant::Markdown, ordinal: parts.len(), start, end, content, source: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: parts.len(), start, end, content, source: None, copy_content: None });
         }
         parts
     }

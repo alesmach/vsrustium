@@ -393,7 +393,7 @@ impl Workbench {
                 continue;
             }
             let ordinal = 1000 + parts.len();
-            parts.push(Part { participant: Participant::Markdown, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Markdown(messages), source: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Markdown(messages), source: None, copy_content: None });
         }
         parts
     }
