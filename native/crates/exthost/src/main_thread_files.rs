@@ -420,12 +420,12 @@ impl FileSystem for Providers<'_> {
         Ok(children)
     }
 
-    fn read_file(&mut self, resource: &Resource) -> files::Result<Vec<u8>> {
+    fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
         if resource.scheme == "file" {
-            return Disk.read_file(resource);
+            return Disk.read_file(resource, cancelled);
         }
         if resource.scheme == files::user_data::SCHEME {
-            return self.user_data().read_file(resource);
+            return self.user_data().read_file(resource, cancelled);
         }
         if resource.scheme == "vscode" {
             let default_settings = self.default_settings_content(resource);

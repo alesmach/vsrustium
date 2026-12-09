@@ -215,6 +215,7 @@ impl Workbench {
                     continue;
                 }
             };
+            let copy_text = part.copy_content.clone().unwrap_or(copy_text);
             rows.push(self.hover_row_with_copy(row, index, copy_text, focused_part == Some(index), stop == Some(PartStop::Copy), cx));
         }
         let first_marker = parts.iter().find_map(|part| match &part.content {

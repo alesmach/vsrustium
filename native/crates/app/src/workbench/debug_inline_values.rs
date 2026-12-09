@@ -187,7 +187,7 @@ impl Workbench {
                 continue;
             }
             let content = PartContent::Markdown(vec![json!({ "value": format_hover_content(&self.debug_inline_values.texts[injection.id]) })]);
-            parts.push(Part { participant: Participant::Markdown, ordinal: parts.len(), start: injection.position, end: injection.position, content, source: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: parts.len(), start: injection.position, end: injection.position, content, source: None, copy_content: None });
         }
         parts
     }

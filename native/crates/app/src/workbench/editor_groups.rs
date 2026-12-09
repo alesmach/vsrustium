@@ -1059,6 +1059,10 @@ impl Workbench {
             Some(border) => fill.border_2().border_dashed().border_color(border),
             None => fill,
         };
+        let fill = match target.is_some_and(|(_, direction)| direction.is_none()) && self.drops_into_editor(group) {
+            true => fill.flex().items_center().justify_center().child(self.drop_into_prompt()),
+            false => fill,
+        };
         let overlay = self.drop_overlay(("group-drop-overlay", group as usize).into(), rect, fill).map(|overlay| {
             div().absolute().left_0().right_0().bottom_0().top(px(title_height)).child(overlay)
         });
@@ -1079,6 +1083,37 @@ impl Workbench {
                 workbench.drop_external_paths(paths.paths().to_vec(), target, window, cx);
             }))
             .children(overlay)
+    }
+
+    /// editorDropTarget.ts `enableDropIntoEditor`: `editor.dropIntoEditor.enabled` and a code editor active in the group.
+    fn drops_into_editor(&self, group: u32) -> bool {
+        self.editors.group_active(group).is_some_and(|(editor, _)| self.editor_setting_value(editor, "editor.dropIntoEditor.enabled") != serde_json::json!(false))
+    }
+
+    /// editorDropTarget.ts `dropIntoPromptElement` over the whole group's overlay, as 1.148's dnd.css
+    /// `.drop-overlay-label`: body1 type, 4px by 8px padding, the small radius and the `dropIntoPrompt` colors.
+    fn drop_into_prompt(&self) -> Div {
+        let key = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "⇧" } else { "Shift" };
+        // dnd.css `.drop-overlay-label i`: the key as a keybinding.
+        let key = div().px(px(8.)).mx(px(1.)).border_1().border_color(gpui::hsla(0., 0., 0.8, 0.4)).rounded(px(5.)).bg(gpui::rgba(0xffffff0d)).child(key);
+        div()
+            .debug_selector(|| "drop-into-prompt".into())
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_size(px(13.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when_some(self.theme.color("editorGroup.dropIntoPromptBorder"), |prompt, border| prompt.border_color(border))
+            .bg(self.color("editorGroup.dropIntoPromptBackground"))
+            .text_color(self.color("editorGroup.dropIntoPromptForeground"))
+            .child("Hold ")
+            .child(key)
+            .child(" to drop into editor")
     }
 
     /// editordroptarget.css, paneview.css: drop overlay `key` with `fill` at `rect` (left, top, width and height as

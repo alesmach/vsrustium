@@ -539,7 +539,7 @@ mod tests {
         fn stat(&mut self, resource: &files::Resource) -> files::Result<files::Stat> {
             Ok(files::Stat { file_type: files::FILE, ctime: 0, mtime: 0, size: Self::bytes(&resource.path).len() as u64, permissions: None })
         }
-        fn read_file(&mut self, resource: &files::Resource) -> files::Result<Vec<u8>> {
+        fn read_file(&mut self, resource: &files::Resource, _: &dyn Fn() -> bool) -> files::Result<Vec<u8>> {
             Ok(Self::bytes(&resource.path))
         }
         fn read_dir(&mut self, _: &files::Resource) -> files::Result<Vec<(String, u32)>> {

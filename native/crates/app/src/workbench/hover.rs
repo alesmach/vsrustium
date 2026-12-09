@@ -54,6 +54,8 @@ pub enum HoverContent {
     Text(String),
     /// An action's tooltip: its title and the keybinding of its command, looked up when the hover shows.
     Action { title: &'static str, command: &'static str },
+    /// An activity bar item's tooltip: `Action`, then its badges' descriptions (`Workbench::composite_title`).
+    Composite { title: &'static str, container: &'static str },
     /// editorTabsControl.ts `getHoverTitle` of a preview editor: the title, then "(_preview_ $(gear))".
     Preview(String),
     /// An `IMarkdownString` tooltip: `value`, with `isTrusted` and `supportThemeIcons`.
@@ -579,6 +581,7 @@ impl Workbench {
             HoverContent::Text(text) | HoverContent::Preview(text) | HoverContent::Policy(text) => text.clone(),
             HoverContent::Markdown(markdown) => MarkdownString::from_value(markdown).value.to_owned(),
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(title, command, &self.key_context(window)),
+            HoverContent::Composite { title, container } => self.composite_title(title, container, window),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
             HoverContent::Update => "Update".into(),
             HoverContent::TreeItem { .. } => "Loading...".into(),

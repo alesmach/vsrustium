@@ -601,8 +601,8 @@ impl Workbench {
         context.insert("installedExtensionIsOptedToPreRelease".into(), json!(extension.local.is_some() && extension.pre_release()));
         context.insert("galleryExtensionIsPreReleaseVersion".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.is_pre_release_version)));
         context.insert("galleryExtensionHasPreReleaseVersion".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version)));
-        // extensions.contribution.ts sets it from product.json `extensionsGallery.itemUrl`; every gallery entry of the port has its `detail_link`.
-        context.insert("galleryHasExtensionLink".into(), json!(extension.gallery.is_some()));
+        // extensionsActions.ts `getContextMenuActionsGroups`: `extension.url`, the gallery's `detailsLink`.
+        context.insert("extensionHasGalleryLink".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| !gallery.detail_link.is_empty())));
         context.insert("extensionHasConfiguration".into(), json!(contributes("configuration")));
         context.insert("extensionHasKeybindings".into(), json!(contributes("keybindings")));
         context.insert("extensionHasCommands".into(), json!(contributes("commands")));

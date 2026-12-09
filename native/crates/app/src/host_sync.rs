@@ -77,7 +77,8 @@ impl FileWork {
             FileJob::Reverse(mut undo) => undo.reverse(fs).map(|()| undo),
             FileJob::Write(resource, bytes) => files::write_file(fs, &resource, &bytes).map(|()| FileUndo::default()),
             FileJob::Read(resource, bytes) => {
-                let _ = bytes.send(files::read_file(fs, &resource));
+                let read = files::read_file_cancellable(fs, &resource, &|| bytes.is_canceled());
+                let _ = bytes.send(read);
                 Ok(FileUndo::default())
             }
             FileJob::Stat(resource, stat) => {
@@ -125,6 +126,8 @@ pub struct HostSync {
     pub untitled_names_from_content: bool,
     /// The notebooks, their editors and kernels; a cell's text change is a change of its notebook too.
     pub notebooks: crate::notebook::Notebooks,
+    /// mainThreadWorkspace.ts `_locationsRequested`: the host listens to `onDidChangeWorkspaceFolderLocations`.
+    pub folder_locations_requested: bool,
 }
 
 /// `TabModelOperationKind`.
@@ -138,7 +141,7 @@ const CODE_EDITOR_ID: &str = "vs.editor.ICodeEditor:1";
 
 impl HostSync {
     pub fn new(sender: impl Into<WakingSender<HostMessage>>) -> Self {
-        HostSync { sender: sender.into(), documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
+        HostSync { sender: sender.into(), documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default(), folder_locations_requested: false }
     }
 
     pub fn editor_ids(&self) -> &[String] {
@@ -516,6 +519,30 @@ impl HostSync {
         let folders: Vec<Value> = workspace.folders.iter().map(|folder| Value::String(folder.path.to_string_lossy().into_owned())).collect();
         self.send("workbench", "setWorkspaceFolders", folders);
         self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![exthost::session::workspace_data_of(workspace)]);
+        self.send_workspace_folder_locations(workspace);
+    }
+
+    /// mainThreadWorkspace.ts `$getWorkspaceFolderLocations`: the locations now and after each folder change.
+    pub fn request_workspace_folder_locations(&mut self, workspace: Option<&config::workspace::Workspace>) {
+        if !self.folder_locations_requested {
+            self.folder_locations_requested = true;
+            if let Some(workspace) = workspace {
+                self.send_workspace_folder_locations(workspace);
+            }
+        }
+    }
+
+    /// mainThreadWorkspace.ts `_updateFolderLocations`, one push per folder. The only 1.148.0 location provider is the
+    /// agent host worktree (removed), so a folder's one location is itself (`getFolderLocations`).
+    fn send_workspace_folder_locations(&self, workspace: &config::workspace::Workspace) {
+        if !self.folder_locations_requested {
+            return;
+        }
+        for folder in &workspace.folders {
+            let uri = exthost::scan::file_uri(&folder.path);
+            let name = folder.path.file_name().map_or_else(|| folder.path.to_string_lossy(), |name| name.to_string_lossy());
+            self.send("ExtHostWorkspace", "$acceptWorkspaceFolderLocations", vec![json!([{ "folder": uri, "locations": [{ "uri": uri, "name": name }] }])]);
+        }
     }
 
     /// `MessageType.Terminate`: the session thread tells the host to deactivate its extensions and exit.

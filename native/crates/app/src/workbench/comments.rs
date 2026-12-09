@@ -38,6 +38,8 @@ pub(super) struct Comments {
     pub(super) floating: super::comment_thread_floating::FloatingWidgets,
     /// The thread whose widget the pointer is over (`setCurrentCommentThread`).
     pub(super) hovered: Option<(u64, u64)>,
+    /// mainThreadComments.ts `_commentsViewRegistered`: set with the first thread or commenting range, never cleared.
+    pub(super) view_registered: bool,
     /// commentReply.ts `INMEM_MODEL_ID`: numbers the reply models of threads without comments.
     pub(super) input_models: u64,
 }
@@ -45,7 +47,7 @@ pub(super) struct Comments {
 impl Comments {
     pub(super) fn new(cx: &mut Context<Workbench>) -> Comments {
         let view = super::comments_view::ViewState::new(cx);
-        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), body_heights: Default::default(), additional_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, input_models: 0 }
+        Comments { controllers: Vec::new(), collapsed: Default::default(), widgets: Vec::new(), forms: Vec::new(), body_heights: Default::default(), additional_heights: Default::default(), thread_focus: cx.focus_handle(), focused_thread: None, view, commenting: Default::default(), commenting_disabled: false, reaction_commands: Vec::new(), floating: Default::default(), hovered: None, view_registered: false, input_models: 0 }
     }
 }
 
@@ -153,6 +155,7 @@ impl Workbench {
             }
             _ => {}
         }
+        self.comments.view_registered |= self.comments.controllers.iter().any(|controller| controller.has_commenting_ranges || !controller.threads.is_empty());
         self.sync_comment_widgets();
         self.select_first_comment_thread();
         cx.notify();
@@ -165,7 +168,7 @@ impl Workbench {
 
     /// `registerView` runs once a controller has threads or commenting ranges; the container `hideIfEmpty`.
     pub(super) fn comments_view_registered(&self) -> bool {
-        self.comments.controllers.iter().any(|controller| controller.has_commenting_ranges || !controller.threads.is_empty())
+        self.comments.view_registered
     }
 
     /// `revealCommentThread` for a document thread: its file opens at the start of its range and the thread's zone
