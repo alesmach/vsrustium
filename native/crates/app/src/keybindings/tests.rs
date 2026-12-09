@@ -51,6 +51,25 @@ fn resolve_key_with_arguments() {
     assert_eq!(result, Resolution::KbFound { command: "yes".into(), args: Some(args), bubble: false });
 }
 
+/// resolvedKeybindingItem.ts: a keybinding of lone modifiers dispatches on its single modifier dispatch chords.
+#[test]
+fn resolve_single_modifier_chord() {
+    let resolver = Resolver::new(vec![kb_item("shift shift", "quick open", None, None, true), kb_item("ctrl+shift", "nothing", None, None, true)], vec![]);
+    let pressed = |modifier: &str| resolver.resolve_dispatch(&context(&[]), &[modifier.to_string(), modifier.to_string()], &mut Vec::new());
+    assert_eq!(pressed("shift"), Resolution::KbFound { command: "quick open".into(), args: None, bubble: false });
+    assert_eq!(pressed("ctrl"), Resolution::NoMatchingKb);
+    assert_eq!(resolver.resolve(&context(&[]), &[], chord("shift")), Resolution::NoMatchingKb);
+    assert_eq!(resolver.lookup_keybindings("quick open").len(), 1);
+    assert_eq!(resolver.lookup_keybindings("nothing").len(), 0);
+}
+
+#[test]
+fn single_modifier_dispatch() {
+    let dispatch = |key: &str| parse_keybinding(key).iter().map(|chord| chord.single_modifier_dispatch()).collect::<Vec<_>>();
+    assert_eq!(dispatch("ctrl shift alt meta"), [Some("ctrl"), Some("shift"), Some("alt"), Some("meta")]);
+    assert_eq!(dispatch("shift+shift ctrl+shift alt+cmd a"), [Some("shift"), None, None, None]);
+}
+
 fn assert_removals(rules: Vec<Item>, expected: Vec<Item>) {
     assert_eq!(summary(&Resolver::handle_removals(rules)), summary(&expected));
 }
@@ -343,11 +362,10 @@ fn issue_173325_equal_scan_code_is_not_v() {
     assert_ne!(parse_keybinding("ctrl+v"), parse_keybinding("ctrl+[Equal]"));
 }
 
-/// The macOS table; Windows has `windows_default_table_binds_ctrl_keys`.
-#[cfg(not(target_os = "windows"))]
+/// The macOS table; Windows has `windows_default_table_binds_ctrl_keys`, Linux `linux_default_table_binds_ctrl_keys`.
 #[test]
 fn default_table_binds_the_editor_and_palette_keys() {
-    let resolver = Resolver::new(super::default_keybindings(&[]), vec![]);
+    let resolver = Resolver::new(super::default_keybindings_in(Os::Macintosh, &[]), vec![]);
     let editor = context(&[("textInputFocus", json!(true)), ("editorTextFocus", json!(true))]);
     let command = |context: &HashMap<String, Value>, key: &str| match resolver.resolve(context, &[], chord(key)) {
         Resolution::KbFound { command, .. } => command,
@@ -485,6 +503,43 @@ fn windows_default_table_binds_ctrl_keys() {
     assert_eq!(command(&editor, "ctrl+y"), "redo");
     assert_ne!(command(&context(&[]), "shift+win+p"), "workbench.action.showCommands");
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
+}
+
+/// The Linux default table (default-linux.json, the reference's doc.keybindings.linux.json exported on Linux): Ctrl
+/// where macOS has Cmd, and Linux's own rules such as Ctrl+Shift+I for Format Document (Shift+Alt+F on Windows).
+#[test]
+fn linux_default_table_binds_ctrl_keys() {
+    let resolver = Resolver::new(super::default_keybindings_in(Os::Linux, &[]), vec![]);
+    let editor = context(&[("textInputFocus", json!(true)), ("editorTextFocus", json!(true))]);
+    let command = |context: &HashMap<String, Value>, key: &str| match resolver.resolve(context, &[], chord(key)) {
+        Resolution::KbFound { command, .. } => command,
+        other => format!("{other:?}"),
+    };
+    assert_eq!(command(&context(&[]), "ctrl+shift+p"), "workbench.action.showCommands");
+    assert_eq!(command(&context(&[]), "ctrl+b"), "workbench.action.toggleSidebarVisibility");
+    assert_eq!(command(&editor, "ctrl+c"), "editor.action.clipboardCopyAction");
+    assert_eq!(command(&editor, "ctrl+right"), "cursorWordEndRight");
+    let formatter = context(&[("editorTextFocus", json!(true)), ("editorHasDocumentFormattingProvider", json!(true))]);
+    assert_eq!(command(&formatter, "ctrl+shift+i"), "editor.action.formatDocument");
+    assert_ne!(command(&formatter, "shift+alt+f"), "editor.action.formatDocument");
+    assert_ne!(command(&context(&[]), "shift+meta+p"), "workbench.action.showCommands");
+    assert_ne!(command(&context(&[]), "meta+b"), "workbench.action.toggleSidebarVisibility");
+    assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
+}
+
+/// platform.ts `OS`: the build's own table and labels (vsrustium#122: Linux had macOS's, with Cmd on Super).
+#[test]
+fn the_build_uses_its_own_os() {
+    let expected = if cfg!(target_os = "macos") {
+        Os::Macintosh
+    } else if cfg!(target_os = "windows") {
+        Os::Windows
+    } else {
+        Os::Linux
+    };
+    assert_eq!(super::OS, expected);
+    let palette = super::default_keybindings(&[]).into_iter().find(|item| item.command == "workbench.action.showCommands" && item.keybinding.len() == 1 && item.keybinding[0].shift).expect("a Command Palette key");
+    assert_eq!(palette.keybinding[0].label(), if expected == Os::Macintosh { "\u{21e7}\u{2318}P" } else { "Ctrl+Shift+P" });
 }
 
 /// keybindingService.ts `bindToCurrentPlatform`: the rule's `win`, `mac` or `linux` key on its platform, else `key`.

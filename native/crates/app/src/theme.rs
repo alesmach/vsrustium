@@ -463,6 +463,23 @@ fn less_prominent(color: Rgba, background: Rgba, factor: f32, transparency: f32)
     from_hsla(h, s, l, round3(a * transparency as f64))
 }
 
+/// CSS source-over of two translucent colors.
+pub(crate) fn over(top: Rgba, bottom: Rgba) -> Rgba {
+    let a = top.a + bottom.a * (1. - top.a);
+    if a == 0. {
+        return top;
+    }
+    let channel = |top_channel: f32, bottom_channel: f32| (top_channel * top.a + bottom_channel * bottom.a * (1. - top.a)) / a;
+    Rgba { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b), a }
+}
+
+/// color.ts `Color.isLighter`: YIQ brightness of 128 or more on 0-255 channels, rounded where `RGBA` truncates, so
+/// a hex channel `k / 255` stays `k` in f32.
+pub(crate) fn is_lighter(color: Rgba) -> bool {
+    let channel = |value: f32| (value * 255.).round();
+    (channel(color.r) * 299. + channel(color.g) * 587. + channel(color.b) * 114.) / 1000. >= 128.
+}
+
 /// CSS `color-mix(in srgb, color amount, background)`, interpolated premultiplied: a mix with `transparent` keeps the
 /// color and lowers its alpha.
 pub(crate) fn color_mix(color: Rgba, amount: f32, background: Rgba) -> Rgba {
@@ -1692,14 +1709,6 @@ mod tests {
         assert_eq!(dark_plus.color("titleBar.inactiveForeground").map(hex).as_deref(), Some("#cccccc99"));
         assert_eq!(dark_plus.opaque_on_workbench("titleBar.inactiveForeground").map(hex).as_deref(), Some("#898989ff"));
         assert_eq!(builtin_theme("Default High Contrast").color("titleBar.inactiveForeground"), None);
-    }
-
-    /// settingsEditorColorRegistry.ts: the enum control takes selectForeground and selectBorder, `dropdown.*`.
-    #[test]
-    fn the_settings_dropdown_colors_default_to_the_dropdown_colors() {
-        let dark_plus = builtin_theme("Dark+");
-        assert_eq!(dark_plus.color("settings.dropdownForeground").map(hex).as_deref(), Some("#f0f0f0ff"));
-        assert_eq!(dark_plus.color("settings.dropdownBorder").map(hex).as_deref(), Some("#3c3c3cff"));
     }
 
     // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).

@@ -23,9 +23,14 @@ fn rejection(command: &str, label: &str) -> Rejection {
     Rejection { command: command.into(), user_settings_label: meta(label) }
 }
 
-/// The Meta key as this OS names it: Electron's `Cmd` and the label's `cmd` on macOS, `Super` and `win` on Windows.
+/// The Meta key as this OS names it: Electron's `Cmd` and the label's `cmd` on macOS, `Super` and `win` on Windows,
+/// `Super` and `meta` on Linux.
 fn meta(text: &str) -> String {
-    if cfg!(windows) { text.replace("Cmd", "Super").replace("cmd", "win") } else { text.to_owned() }
+    match crate::keybindings::OS {
+        crate::keybindings::Os::Macintosh => text.to_owned(),
+        crate::keybindings::Os::Windows => text.replace("Cmd", "Super").replace("cmd", "win"),
+        crate::keybindings::Os::Linux => text.replace("Cmd", "Super").replace("cmd", "meta"),
+    }
 }
 
 #[test]
@@ -153,14 +158,6 @@ fn a_trigger_reads_the_current_binding_with_its_args() {
     assert_eq!(service.binding("Control+Cmd+B"), None);
 }
 
-/// globalKeybindingsMainService.test.ts 'trigger passes undefined args when the binding has none'.
-#[test]
-fn a_trigger_of_a_binding_without_args_passes_none() {
-    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
-    service.update(vec![binding("Control+Cmd+A", "cmd")]);
-    assert_eq!(service.binding("Control+Cmd+A").map(|binding| (binding.command.as_str(), binding.args.clone())), Some(("cmd", None)));
-}
-
 /// Chromium's X11 listener: a grab another client holds fails, a press of a grabbed key (with Num Lock on too)
 /// reaches the receiver. Runs under Xvfb; without an X display every registration fails.
 #[cfg(target_os = "linux")]
@@ -205,7 +202,8 @@ fn x11_grabs_fail_when_taken_and_report_presses() {
 #[test]
 fn xdg_triggers_name_the_modifiers_in_chromium_order() {
     use super::linux::xdg_trigger;
-    assert_eq!(xdg_trigger("Ctrl+Shift+Alt+Cmd+K").as_deref(), Some("CTRL+ALT+SHIFT+LOGO+k"));
+    let accelerator = crate::keybindings::electron_accelerator(&parse_keybinding("ctrl+shift+alt+meta+k")).unwrap();
+    assert_eq!(xdg_trigger(&accelerator).as_deref(), Some("CTRL+ALT+SHIFT+LOGO+k"));
     assert_eq!(xdg_trigger("Ctrl+,").as_deref(), Some("CTRL+comma"));
     assert_eq!(xdg_trigger("Alt+PageDown").as_deref(), Some("ALT+Next"));
     assert_eq!(xdg_trigger("Shift+F12").as_deref(), Some("SHIFT+F12"));

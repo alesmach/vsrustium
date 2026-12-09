@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, size};
+use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -16,7 +16,7 @@ use super::hover::{HoverContent, HoverOptions};
 use super::host_requests::uri_parts;
 use super::list_scroll::{ListId, ListScroller};
 use crate::editor::edit_stack::UndoElement;
-use crate::editor::{LINE_HEIGHT, OpenEditor};
+use crate::editor::OpenEditor;
 use crate::notebook::kernels::ExecutionState;
 use crate::notebook::layout::{self, CellInput, CellLayout};
 use crate::notebook::outline;
@@ -230,7 +230,7 @@ impl Workbench {
             view.editor_focused = editor_focused;
         }
         let active = self.active_notebook_tab().filter(|(_, notebook)| self.host.notebooks.model(notebook).is_some());
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         // The list records its bounds in the view, webview or not.
         if let Some((tab, _)) = &active {
             self.notebook_views.views.entry(*tab).or_default();
@@ -379,7 +379,7 @@ impl Workbench {
         let font_size = self.setting(FONT_SIZE.key).as_f64().unwrap_or(12.);
         let setting_number = |key: &str| self.setting(key).as_f64().filter(|value| *value > 0.);
         let output_font_size = setting_number("notebook.output.fontSize").unwrap_or(font_size);
-        let output_line_height = setting_number("notebook.output.lineHeight").map_or(LINE_HEIGHT as f64, |height| if height < 8. { height * output_font_size } else { height }).round();
+        let output_line_height = setting_number("notebook.output.lineHeight").map_or(self.global_editor_font_info().line_height as f64, |height| if height < 8. { height * output_font_size } else { height }).round();
         let line_limit = self.setting("notebook.output.textLineLimit").as_f64().unwrap_or(30.);
         let editor_font = self.setting(FONT_FAMILY.key);
         let output_font = self.setting("notebook.output.fontFamily").as_str().filter(|font| !font.is_empty()).map(str::to_owned).or(editor_font.as_str().map(str::to_owned)).unwrap_or_default();
@@ -492,7 +492,7 @@ impl Workbench {
                     _ => ScrollDelta::Pixels(point(px(delta.x), px(delta.y))),
                 };
                 let modifiers = Modifiers { shift: payload["shiftKey"] == true, ..Default::default() };
-                let event = ScrollWheelEvent { position: window.mouse_position(), delta, modifiers, ..Default::default() };
+                let event = ScrollEvent { position: window.mouse_position(), delta, modifiers, ..Default::default() };
                 self.list_wheel(ListId::Notebook(tab), &event, window, cx);
             }
             "mouseLeaveMarkupCell" => {
@@ -1104,8 +1104,9 @@ impl Workbench {
         Some(self.icon(entry.icon, 16., 16., foreground).flex_none())
     }
 
+    /// notebookOptions.ts lays the cells out with the `editor` configuration's font info, the one a cell draws with.
     fn notebook_line_height(&self) -> f32 {
-        LINE_HEIGHT * self.editor_zoom.multiplier()
+        self.global_editor_font_info().line_height
     }
 
     fn cell_line_count(&self, cell_uri: &Value) -> usize {
@@ -1209,7 +1210,7 @@ impl Workbench {
         // The back layer draws over GPUI: it leaves the find widget uncovered.
         let find_hole = self.notebook_find_widget_bounds(tab, list_width);
         let webview = view.and_then(|view| view.webview.as_ref()).filter(|layer| layer.initialized).map(|layer| (layer.webview.view(), layer.clip.clone()));
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         // The webview takes presses over outputs and previews only (`ClipView`).
         let mut hit_rects = Vec::new();
         for row in rows.iter().filter(|row| !row.hidden) {
@@ -1261,7 +1262,6 @@ impl Workbench {
     }
 
     /// One cell at its place in the list.
-    #[allow(clippy::too_many_arguments)]
     fn notebook_cell(&self, tab: u32, model: &NotebookModel, row: &CellRow, focused: bool, scroll_top: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let cell = &model.cells[row.index];
         let top = row.layout.top - scroll_top;
@@ -1381,7 +1381,7 @@ impl Workbench {
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == gpui::DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         workbench.update(cx, |workbench, cx| workbench.with_code_editor(model_id, |workbench| workbench.editor_wheel(event, window, cx)));
                     }
@@ -1590,8 +1590,8 @@ impl Workbench {
                 Direction::Redo => future.first().copied(),
             };
             match element {
-                Some(UndoElement::Model(element)) => vec![element.uri.clone()],
-                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.uri.clone()).collect(),
+                Some(UndoElement::Model(element)) => vec![element.resource.uri.clone()],
+                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.resource.uri.clone()).collect(),
                 _ => Vec::new(),
             }
         };

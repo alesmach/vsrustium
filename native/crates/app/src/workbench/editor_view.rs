@@ -13,16 +13,18 @@ use std::time::{Duration, Instant};
 use gpui::{
     Axis, Bounds, Context, DispatchPhase, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point,
-    PathBuilder, Rgba, ScrollDelta, ScrollWheelEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    PathBuilder, Rgba, ScrollDelta, ScrollEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 
 pub(super) mod diff_editor_view;
 pub(super) mod diff_gutter;
 pub(super) mod drag_and_drop;
+pub(super) mod font_info;
 pub(super) mod injected_text_view;
 pub(super) mod merge_editor_view;
 pub(super) mod multi_diff_editor_view;
 mod comment_glyph;
+mod css_color;
 pub(super) mod cursor_blink;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
@@ -34,6 +36,8 @@ pub(super) mod unchanged_regions_view;
 use files::encoding::SUPPORTED_ENCODINGS;
 use serde_json::{Value, json};
 
+use font_info::EditorFont;
+
 use super::Workbench;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
@@ -43,7 +47,7 @@ use super::model_events::Cursor;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
-    HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, LINE_HEIGHT, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
+    HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
     expand_tabs, line_overflow, show_more_width, column_x,
 };
 use crate::editor::folding::FoldDecoration;
@@ -52,9 +56,8 @@ use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
 use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION};
 
+/// The editor font when `editor.fontFamily` names no installed family, and of the widgets that do not read it yet.
 pub(super) const EDITOR_FONT: &str = "Menlo";
-/// `editor.fontSize` at zoom level 0.
-pub(super) const EDITOR_FONT_SIZE: f32 = 12.;
 /// lineDecorationsWidth 10 plus 16 for the folding controls (editorOptions.ts layout).
 const DECORATIONS_WIDTH: f32 = 26.;
 /// The workbench text editor sets lineNumbersMinChars to 3 (textEditor.ts).
@@ -266,11 +269,14 @@ impl Workbench {
         if self.editor_groups.drawing_inactive {
             return actions;
         }
-        actions.extend(self.editor_title_actions(bar, window, cx));
-        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+        let mut ordered = self.editor_title_actions(bar, window, cx);
+        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
             workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
         }));
-        actions.push(self.title_action(bar, "split", split, cx));
+        // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
+        ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        actions.extend(ordered.into_iter().map(|(_, element)| element));
         actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
         actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
@@ -407,11 +413,12 @@ impl Workbench {
 
     /// The `navigation` group of `MenuId.EditorTitle` by order: the diff editor's built-in actions and the
     /// extensions' `editor/title` items, run with the active editor's resource.
-    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<(f64, gpui::AnyElement)> {
         let mut items = self.diff_title_actions(cx);
         let mut context = self.key_context(window);
-        // A notebook's cell editors keep `editorLangId` in their own scoped context, which the title does not see.
-        if self.active_notebook_editor().is_some() {
+        // A notebook's cell editors and a multi diff's file sides keep `editorLangId` in their own scoped context, which
+        // the title does not see.
+        if self.active_notebook_editor().is_some() || self.editors.active_multi_diff().is_some() {
             context.remove("editorLangId");
         }
         // A focused comment editor's or peek preview's language is in its own scoped context; the title sees the pane's editor.
@@ -461,16 +468,16 @@ impl Workbench {
                     let button = self.submenu_button(*submenu, Some(&crate::menus::CommandIcon::Codicon("gear".into())), item.title.clone(), context.clone(), Vec::new(), foreground, cx);
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
-                crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::EditorTitleRun, .. } => {
-                    if let Some(button) = self.split_button(*submenu, item.title.clone(), &context, resource.clone(), foreground, cx) {
+                crate::menus::Entry::Submenu { submenu: submenu @ (crate::menus::MenuId::EditorTitleRun | crate::menus::MenuId::MultiDiffEditorFileListToggle), .. } => {
+                    let exclude_primary = *submenu == crate::menus::MenuId::MultiDiffEditorFileListToggle;
+                    if let Some(button) = self.split_button(*submenu, item.title.clone(), exclude_primary, &context, resource.clone(), foreground, cx) {
                         actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                     }
                 }
                 crate::menus::Entry::Submenu { .. } => {}
             }
         }
-        actions.sort_by(|a, b| a.0.total_cmp(&b.0));
-        actions.into_iter().map(|(_, element)| element).collect()
+        actions
     }
 
     /// `--modern-ui-connected-tab-strip-background` (connectedEditorTabs.ts): the connected tabs background,
@@ -500,13 +507,13 @@ impl Workbench {
         self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
     }
 
-    /// `--modern-ui-connected-tab-border`: a customized tab border, else the header's tabs border; in high contrast the
-    /// focus border of the active group.
-    fn connected_tab_border(&self) -> Rgba {
+    /// `--modern-ui-connected-tab-border`: a customized tab border, else `modernPanel.border` (1.148), the header's tabs
+    /// border or the tab border; in high contrast the focus border of the active group.
+    pub(super) fn connected_tab_border(&self) -> Rgba {
         match self.theme.kind {
             ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => self.color("focusBorder"),
             _ => self.theme.custom_tab_border().unwrap_or_else(|| {
-                ["editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
+                ["modernPanel.border", "editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
                     .into_iter()
                     .find_map(|key| self.theme.color(key))
                     .expect("editor.background has a registry default")
@@ -1167,7 +1174,9 @@ impl Workbench {
         let test_data = editor.document().scheme == crate::testing::TEST_DATA_SCHEME;
         // testResultsOutput.ts and callStackWidget.ts build their editors outside a text editor part: the default lineNumbersMinChars 5.
         let min_chars = if test_data || self.call_stack_frame(editor).is_some() { 5 } else { LINE_NUMBERS_MIN_CHARS };
-        let mut metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), min_chars);
+        // A notebook cell draws with the line height its notebook lays it out with (`notebook_line_height`).
+        let editor_font = if editor.document().scheme == crate::notebook::CELL_SCHEME { self.global_editor_font(window) } else { self.editor_font(editor, window) };
+        let mut metrics = EditorMetrics::measure_with_min_chars(window, editor_font, editor.document().lines.len(), self.line_numbers(editor), min_chars);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.quick_diff_editor_diff(editor).is_some() {
             // The quick diff peek's embedded diff editor keeps the default `lineDecorationsWidth` (10), not '2ch'.
@@ -1181,7 +1190,7 @@ impl Workbench {
             }
         } else if self.editors.active_merge().is_some() {
             // mergeEditor.ts `applyOptions`: glyphMargin false and lineNumbersMinChars 2 in the inputs and the result.
-            metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), 2);
+            metrics = EditorMetrics::measure_with_min_chars(window, editor_font, editor.document().lines.len(), self.line_numbers(editor), 2);
             metrics.glyph_margin = false;
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
@@ -1270,7 +1279,7 @@ impl Workbench {
         }
         let metrics = self.editor_metrics(editor, window);
         let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
-        div().flex_1().flex().flex_col().font_family(EDITOR_FONT).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
+        div().flex_1().flex().flex_col().font_family(metrics.font_family).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
     }
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1339,14 +1348,14 @@ impl Workbench {
             .flex_1()
             .relative()
             .overflow_hidden()
-            .font_family(EDITOR_FONT)
+            .font_family(metrics.font_family)
             .text_size(px(metrics.font_size))
             .line_height(px(metrics.line_height))
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
             .on_key_down(cx.listener(Self::editor_key_down))
             .on_key_up(cx.listener(Self::inspect_tokens_key_up))
             .when(!in_multi_diff, |area| {
-                area.on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| match drawn {
+                area.on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| match drawn {
                     Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
                     None => workbench.editor_wheel(event, window, cx),
                 }))
@@ -1708,7 +1717,7 @@ impl Workbench {
 
     /// The wheel scrolls the editor in `StandardWheelEvent` units: 40 browser pixels or one line per notch. With
     /// `editor.mouseWheelZoom`, Cmd or Ctrl without Shift and Alt zooms instead (mouseHandler.ts).
-    pub(super) fn editor_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn editor_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
@@ -2065,6 +2074,7 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
+        let decorations = if range.is_empty() { Vec::new() } else { Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line) };
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
@@ -2076,10 +2086,7 @@ impl Workbench {
                 let shift = (segment.start_x(&layout) - segment.indent as f32) * char_width;
                 let collapsed = fold_starts.get(&index).copied().filter(|_| segment.first);
                 // lineNumbers.ts marks only the primary cursor's line active.
-                let number = div()
-                    .w(px(metrics.line_numbers_width))
-                    .flex_none()
-                    .text_right()
+                let number = line_number_column(metrics.line_numbers_width)
                     .text_color(if index == primary_line { colors.active_number } else { colors.number })
                     // lineNumbers.css `.relative-current-line-number`: the cursor's line number aligns left.
                     .when(metrics.line_numbers == LineNumbers::Relative && index == primary_line, |number| number.text_left())
@@ -2154,7 +2161,10 @@ impl Workbench {
                 }
                 content = content.children(inner_corners).children(pieces);
                 let line_bracket_guides = editor.view_bracket_guides(view_line, bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice));
-                // indentGuides.ts: a visible column counts from the view line's left, past a wrap too.
+                // indentGuides.ts: a visible column counts from the view line's left, past a wrap too, and from
+                // the left of its first char (`visibleRangeForPosition` of column 1): after a decoration's `before`, a
+                // pseudo element, and not after an inlay hint or ghost text, which are in the view line.
+                let guide_shift = shift + if segment.first { decoration_before_columns(editor, index) * char_width } else { 0. };
                 for level in (0..editor.view_indent_guides(view_line)).filter(|_| indentation) {
                     let indent_column = level * editor.document().indentation.indent_size() + 1;
                     let x = (indent_column - 1) as f32 * char_width;
@@ -2168,15 +2178,15 @@ impl Workbench {
                     }
                     let active = (highlight_active_indentation == json!("always") || line_bracket_guides.is_empty())
                         && active_guide.as_ref().is_some_and(|(lines, indent)| lines.contains(&index) && level + 1 == *indent);
-                    let guide = div().absolute().top_0().left(px(x + shift)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide });
+                    let guide = div().absolute().top_0().left(px(x + guide_shift)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide });
                     content = content.child(guide.debug_selector(|| format!("indent-guide-{model_id}-{view_line}-{level}")));
                 }
                 for guide in line_bracket_guides.iter().filter(|_| !bracket_guide_colors.is_empty()) {
                     let left = match guide.visible_column {
-                        Some(column) => (column - 1) as f32 * char_width + shift,
+                        Some(column) => (column - 1) as f32 * char_width + guide_shift,
                         None => layout.x(guide.column) * char_width,
                     };
-                    if max_indent_left.is_some_and(|max| left - shift > max) {
+                    if max_indent_left.is_some_and(|max| left - guide_shift > max) {
                         break;
                     }
                     let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];
@@ -2200,7 +2210,7 @@ impl Workbench {
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
-                content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
+                content = content.children(self.text_decoration_boxes(editor, &decorations, index, scroll_left, &layout, char_width));
                 content = content.children(self.coverage_inline_boxes(editor, index, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
@@ -2300,7 +2310,8 @@ impl Workbench {
                 let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, index, tab_size));
                 let highlights = gpui::combine_highlights(highlights, self.link_styles(editor, index, tab_size));
                 let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(gpui::combine_highlights(highlights, self.text_decoration_styles(editor, index, tab_size)), find_colors);
+                let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, &decorations, index, tab_size));
+                let runs = gpui::combine_highlights(highlights, find_colors);
                 let runs = gpui::combine_highlights(runs, self.marker_text_styles(editor, index, tab_size));
                 let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;
@@ -2410,7 +2421,7 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         let visible = visible_at(workbench, event.position.x);
-                        workbench.show_editor_context_menu(index, visible, event.position, window, cx);
+                        workbench.show_text_context_menu(index, layout_x_at(workbench, event.position.x), event.position, window, cx);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -2489,8 +2500,6 @@ impl Workbench {
                     .flex()
                     .when(settings_file, |row| row.on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, window, cx| workbench.edit_setting_mouse_moved(model_id, index, window, cx))))
                     .children(self.diff_margin(editor, index, metrics))
-                    .children(self.quick_diff_glyph(editor, index, metrics, cx))
-                    .children(self.comment_glyph(editor, index, metrics, cx))
                     .child(
                         div()
                             .relative()
@@ -2502,6 +2511,9 @@ impl Workbench {
                     )
                     .child(self.gutter_mouse(number, index, cx))
                     .child(self.fold_control(index, collapsed, metrics, fold_control_color, fold_controls, cx))
+                    // Over the lane: a comment glyph's press is its own, not one on the content (mouseTarget.ts `.cldr`).
+                    .children(self.quick_diff_glyph(editor, index, metrics, cx))
+                    .children(self.comment_glyph(editor, index, metrics, cx))
                     .child(content)
                     .children(show_more)
             })
@@ -2511,28 +2523,56 @@ impl Workbench {
     }
 
     /// The line decorations lane with the folding control of a region starting on `index`, collapsed or not
-    /// (`folding-collapsed` stays visible, `folding-expanded` shows while the pointer is over the margin). A press
-    /// 4px or more into the lane and a release on the same line toggle the region (folding.ts `onEditorMouseDown`).
+    /// (`folding-collapsed` stays visible, `folding-expanded` shows while the pointer is over the margin). Only the
+    /// chevron, 0.625em of the icon's font wide (folding.css `::after`), takes presses: a press and a release on it
+    /// toggle the region (folding.ts `onEditorMouseDown`). A press elsewhere in the lane is a press on the content
+    /// left of the text (mouseTarget.ts `_hitTestMargin` without a `.cldr`), with the I-beam over it.
     fn fold_control(&self, index: usize, collapsed: Option<bool>, metrics: EditorMetrics, color: Rgba, hover_opacity: f32, cx: &mut Context<Self>) -> Div {
-        let lane_x = move |workbench: &Workbench, x: Pixels| f32::from(x) - workbench.text_area_left.get() - metrics.glyph_margin_width() - metrics.line_numbers_width;
-        let press = move |workbench: &mut Workbench, event: &MouseDownEvent| {
-            workbench.fold_mouse_down = (lane_x(workbench, event.position.x) >= 4.).then_some((index, true));
-        };
-        let mut lane = div()
+        let model_id = self.editors.active().expect("the lane draws with an editor open").model_id;
+        let lane = div()
+            .relative()
             .w(px(metrics.decorations_width))
             .flex_none()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, _| press(workbench, event)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, _, _| press(workbench, event)))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                // A quick diff glyph takes its own click (dirtydiffDecorator.ts), as a `.cldr` decoration.
+                if workbench.quick_diffs.hovered_glyph == Some((model_id, index)) {
+                    return;
+                }
+                window.focus(&workbench.editor_focus, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                workbench.click_text(index, 0., event.modifiers, event.modifiers.shift, event.click_count, cx);
+            }))
+            .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) && workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() {
+                    workbench.drag_select(index, 0., event.modifiers, cx);
+                }
+            }));
         let Some(collapsed) = collapsed.filter(|_| self.editors.active_diff().is_none()) else { return lane };
         let (name, opacity) = if collapsed { ("chevron-right", 1.) } else { ("chevron-down", hover_opacity) };
         // folding.css: the icon box is the lane's width, 2px right, the glyph at 140% of the editor font size.
-        let icon = self.icon(name, metrics.line_height, 1.4 * metrics.font_size, Rgba { a: color.a * opacity, ..color });
+        let icon_size = 1.4 * metrics.font_size;
+        let icon = self.icon(name, metrics.line_height, icon_size, Rgba { a: color.a * opacity, ..color });
         // review.css `.inline-comment`: the folding icons move 11px right of the comment glyphs.
         let left = if metrics.decorations_width > DECORATIONS_WIDTH { 13. } else { 2. };
-        lane = lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().cursor_pointer().child(icon));
-        lane
+        let chevron_width = 0.625 * icon_size;
+        let press = move |workbench: &mut Workbench, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Workbench>| {
+            cx.stop_propagation();
+            workbench.fold_mouse_down = Some((index, true));
+        };
+        let chevron = div()
+            .absolute()
+            .top_0()
+            .left(px(left + (DECORATIONS_WIDTH - chevron_width) / 2.))
+            .w(px(chevron_width))
+            .h(px(metrics.line_height))
+            .debug_selector(move || format!("fold-chevron-{index}"))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
+            .on_mouse_down(MouseButton::Middle, cx.listener(press))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+        lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().child(icon)).child(chevron)
     }
 
     /// Whether `visible` falls at or after the end of `line`, as a click on a collapsed region's ellipsis does.
@@ -2727,7 +2767,6 @@ impl Workbench {
     /// line, four clicks everything; their drags go on by words or lines. With Alt (`multiCursorModifier`) a click
     /// adds or removes a cursor, and a drag or a double or triple click works on the cursor added last; with Shift
     /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
         let column_selection = self.active_editor_option(&COLUMN_SELECTION);
         let selects_block = self.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
@@ -3193,6 +3232,7 @@ impl Workbench {
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorMetrics {
+    pub(super) font_family: &'static str,
     pub(super) font_size: f32,
     pub(super) line_height: f32,
     pub(super) char_width: f32,
@@ -3215,6 +3255,19 @@ pub(super) enum LineNumbers {
 /// A comment's reply or edit editor (simpleCommentEditor.ts).
 fn is_comment_input(editor: &OpenEditor) -> bool {
     editor.document().scheme == super::comments::INPUT_SCHEME
+}
+
+/// The columns the `before` contents at the start of model line `line` take.
+fn decoration_before_columns(editor: &OpenEditor, line: usize) -> f32 {
+    let start = Position::new(line, 0);
+    let first = editor.injected_text.partition_point(|injection| injection.position < start);
+    let at_start = editor.injected_text[first..].iter().take_while(|injection| injection.position == start);
+    at_start.filter(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::DecorationContent).map(|injection| injection.columns).sum()
+}
+
+/// The right-aligned line number column. nowrap: the rounded width can be a fraction of a pixel narrower than the number.
+fn line_number_column(width: f32) -> Div {
+    div().w(px(width)).flex_none().text_right().whitespace_nowrap()
 }
 
 /// lineNumbers.ts `_getLineRenderLineNumber` for the zero-based `line` with the primary cursor on `cursor_line`.
@@ -3242,23 +3295,23 @@ impl EditorMetrics {
     /// fontInfo.ts `BareFontInfo._create`: the editor zoom scales the font size and line height; then
     /// `typicalHalfwidthCharacterWidth` and `maxDigitWidth` of that font. The line numbers are as wide as the
     /// longest number, at least lineNumbersMinChars digits, rounded, and 0 wide when off (editorOptions.ts).
-    pub(super) fn measure(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32) -> Self {
-        Self::measure_with_min_chars(window, line_count, line_numbers, zoom, LINE_NUMBERS_MIN_CHARS)
+    pub(super) fn measure(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers) -> Self {
+        Self::measure_with_min_chars(window, editor_font, line_count, line_numbers, LINE_NUMBERS_MIN_CHARS)
     }
 
-    pub(super) fn measure_with_min_chars(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32, min_chars: usize) -> Self {
-        let (font_size, line_height) = (EDITOR_FONT_SIZE * zoom, LINE_HEIGHT * zoom);
+    pub(super) fn measure_with_min_chars(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers, min_chars: usize) -> Self {
+        let EditorFont { family, size: font_size, line_height } = editor_font;
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(EDITOR_FONT));
-        let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
+        let font_id = text_system.resolve_font(&font(family));
+        let advance = |c: char| text_system.advance(font_id, px(font_size), c).expect("a monospace font has ASCII glyphs").width.into();
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
         // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
         let full_width = "\u{ff4d}";
-        let run = gpui::TextRun { len: full_width.len(), font: font(EDITOR_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: full_width.len(), font: font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
         crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
-        EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
+        EditorMetrics { font_family: family, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
 }
 
@@ -3649,6 +3702,14 @@ mod tests {
             (editor.model_id, editor.view_line(1), editor.view_line(3))
         });
         (dir, cx, model_id, wrapped, blank)
+    }
+
+    /// editorOptions.ts rounds the gutter to `Math.round(digits * maxDigitWidth)`, so 10000 at Menlo 12 (36.12px) is wider
+    /// than its 36px column; CSS never breaks a number, GPUI wraps at a glyph unless the column is nowrap.
+    #[test]
+    fn a_line_number_column_never_wraps() {
+        let mut column = super::line_number_column(36.);
+        assert_eq!(gpui::Styled::text_style(&mut column).white_space, Some(gpui::WhiteSpace::Nowrap));
     }
 
     fn indent_guide(model_id: u32, view_line: usize, level: usize, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {

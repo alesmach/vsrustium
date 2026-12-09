@@ -4,11 +4,13 @@
 //! the host hears them in the document's EOL.
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use super::auto_indent::{AutoIndent, Model};
 use super::cursor::{self, Position, Selection};
 use super::word_operations::{self, AutoClosing, DeleteWordContext, WordClassifier, WordDelete, WordDeleteKind, WordNavigation};
-use super::edit_stack::{AppliedEdit, SingleModelEditStackElement, UndoElement};
+use super::edit_stack::{AppliedEdit, ModelResource, SingleModelEditStackElement, UndoElement};
 use super::{OpenEditor, SharedModel, anchor_select, clipboard, folding, indent_guides};
 use crate::undo_redo::{Direction, Next};
 
@@ -1128,9 +1130,17 @@ impl OpenEditor {
             element.append(edits, eol, version_id, self.selections.clone());
             return;
         }
-        let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, eol_before, selections_before);
+        let mut element = SingleModelEditStackElement::new(Self::undo_resource(&service, key, &uri, &scheme, path), alternative_before, eol_before, selections_before);
         element.append(edits, eol, version_id, self.selections.clone());
         service.push(super::edit_stack::TYPING_LABEL.into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
+    }
+
+    /// The resource of the stack's last element when it is this model's, so the elements of a typing session share one.
+    fn undo_resource(service: &crate::undo_redo::UndoRedoService<UndoElement>, key: String, uri: &str, scheme: &str, path: PathBuf) -> Rc<ModelResource> {
+        match service.last_element(&key) {
+            Some(UndoElement::Model(last)) if last.resource.uri == uri => last.resource.clone(),
+            _ => ModelResource::new(key, scheme, path),
+        }
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do
@@ -1154,6 +1164,9 @@ impl OpenEditor {
             for injection in &mut self.injected_text {
                 injection.position = folding::tracked(injection.position, start, end, new_end, injection.at_range_start);
             }
+            for decoration in &mut self.text_decorations {
+                decoration.track(start, end, new_end);
+            }
             for action in &mut self.auto_closed {
                 action.track(start, end, new_end);
             }
@@ -1167,10 +1180,13 @@ impl OpenEditor {
             *selection = Selection { anchor: clamp(selection.anchor), head: clamp(selection.head) };
         }
         for injection in &mut self.injected_text {
-            let line = injection.position.line.min(lines.len() - 1);
-            injection.position = Position::new(line, injection.position.column.min(cursor::line_len(lines, line)));
+            injection.position = clamp(injection.position);
+        }
+        for decoration in &mut self.text_decorations {
+            (decoration.start, decoration.end) = (clamp(decoration.start), clamp(decoration.end));
         }
         self.injected_text.sort_by_key(|injection| injection.position);
+        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         drop(model);
         self.seen_version = version;
@@ -1236,6 +1252,7 @@ impl OpenEditor {
         self.track_markers(start, end, text);
         self.track_view_zones(start, end, text);
         self.track_injected_text(start, end, text);
+        self.track_text_decorations(start, end, end_of(start, text));
         for action in &mut self.auto_closed {
             action.track(start, end, end_of(start, text));
         }

@@ -156,6 +156,8 @@ pub(super) struct Part {
     pub end: Position,
     pub content: PartContent,
     pub source: Option<ProviderHover>,
+    /// `hoverMessageCopyContent`: what the copy button copies instead of the rendered text (a link's url).
+    pub copy_content: Option<String>,
 }
 
 /// markdownHoverParticipant.ts `HoverSource`: a provider's hover, which a verbosity request sends back by its id.
@@ -214,7 +216,7 @@ const HORIZONTAL_SCROLLING_BY: f32 = 30.;
 
 /// The scroll position (`scrollLeft`, `scrollTop`) a hover scroll action asks for, from the current one, the
 /// visible height and the largest position.
-type HoverScrollTo = fn(Point<f32>, f32, Point<f32>) -> Point<f32>;
+type HoverScrollTo = fn(Point<f32>, f32, Point<f32>, f32) -> Point<f32>;
 
 impl Workbench {
     pub(super) fn hover_settings(&self, editor: &OpenEditor) -> HoverSettings {
@@ -425,14 +427,14 @@ impl Workbench {
         // hoverActions.ts ScrollUpHoverAction to GoToBottomHoverAction, with the `hoverFocused` precondition, and
         // contentHoverWidget.ts's scrolling by the editor's line height, 30px across, the visible height, or to an end.
         let scrolls: [(&str, HoverScrollTo); 8] = [
-            ("editor.action.scrollUpHover", |scroll, _, _| Point::new(scroll.x, scroll.y - crate::editor::LINE_HEIGHT)),
-            ("editor.action.scrollDownHover", |scroll, _, _| Point::new(scroll.x, scroll.y + crate::editor::LINE_HEIGHT)),
-            ("editor.action.scrollLeftHover", |scroll, _, _| Point::new(scroll.x - HORIZONTAL_SCROLLING_BY, scroll.y)),
-            ("editor.action.scrollRightHover", |scroll, _, _| Point::new(scroll.x + HORIZONTAL_SCROLLING_BY, scroll.y)),
-            ("editor.action.pageUpHover", |scroll, height, _| Point::new(scroll.x, scroll.y - height)),
-            ("editor.action.pageDownHover", |scroll, height, _| Point::new(scroll.x, scroll.y + height)),
-            ("editor.action.goToTopHover", |scroll, _, _| Point::new(scroll.x, 0.)),
-            ("editor.action.goToBottomHover", |scroll, _, max| Point::new(scroll.x, max.y)),
+            ("editor.action.scrollUpHover", |scroll, _, _, line_height| Point::new(scroll.x, scroll.y - line_height)),
+            ("editor.action.scrollDownHover", |scroll, _, _, line_height| Point::new(scroll.x, scroll.y + line_height)),
+            ("editor.action.scrollLeftHover", |scroll, _, _, _| Point::new(scroll.x - HORIZONTAL_SCROLLING_BY, scroll.y)),
+            ("editor.action.scrollRightHover", |scroll, _, _, _| Point::new(scroll.x + HORIZONTAL_SCROLLING_BY, scroll.y)),
+            ("editor.action.pageUpHover", |scroll, height, _, _| Point::new(scroll.x, scroll.y - height)),
+            ("editor.action.pageDownHover", |scroll, height, _, _| Point::new(scroll.x, scroll.y + height)),
+            ("editor.action.goToTopHover", |scroll, _, _, _| Point::new(scroll.x, 0.)),
+            ("editor.action.goToBottomHover", |scroll, _, max, _| Point::new(scroll.x, max.y)),
         ];
         for (command, scroll_to) in scrolls {
             self.commands.register(command, move |workbench, _, window, cx| {
@@ -466,7 +468,8 @@ impl Workbench {
     fn scroll_content_hover(&self, scroll_to: HoverScrollTo, cx: &mut Context<Self>) {
         let scroll = &self.content_hover.scroll;
         let (offset, max) = (scroll.offset().map(f32::from), scroll.max_offset().map(f32::from));
-        let target = scroll_to(Point::new(-offset.x, -offset.y), f32::from(scroll.bounds().size.height), max);
+        let line_height = self.active_editor_font_info().line_height;
+        let target = scroll_to(Point::new(-offset.x, -offset.y), f32::from(scroll.bounds().size.height), max, line_height);
         scroll.set_offset(Point::new(px(-target.x), px(-target.y)));
         cx.notify();
     }
@@ -606,7 +609,7 @@ impl Workbench {
                 self.open_marker_related(&marker.related_information[related], window, cx);
             }
             (PartStop::Copy, _) => {
-                let text = self.hover_accessible_content(Some(index), window);
+                let text = parts[index].copy_content.clone().unwrap_or_else(|| self.hover_accessible_content(Some(index), window));
                 self.copy_hover_part(text, cx);
             }
             (PartStop::ViewProblem, _) => self.view_problem_from_hover(&marker.expect("the status bar's marker"), window, cx),
@@ -853,7 +856,7 @@ impl Workbench {
                 let (start, end) = super::host_requests::range(editor, &hover["range"]);
                 let contents = hover["contents"].as_array().cloned().unwrap_or_default();
                 let source = Some(ProviderHover { hover, ..source });
-                Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents), source })
+                Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents), source, copy_content: None })
             }
             _ => None,
         };
@@ -877,7 +880,7 @@ impl Workbench {
         }
         let part = answer.map(|(start, end, picker)| {
             self.color_detector.picker = Some(picker);
-            Part { participant: Participant::ColorPicker, ordinal: 0, start, end, content: PartContent::ColorPicker, source: None }
+            Part { participant: Participant::ColorPicker, ordinal: 0, start, end, content: PartContent::ColorPicker, source: None, copy_content: None }
         });
         let operation = self.operation(serial).expect("checked above");
         operation.pending_providers -= 1;
@@ -902,6 +905,7 @@ impl Workbench {
                 parts.extend(self.link_hover_parts(editor, anchor));
                 parts.extend(self.definition_link_hover_parts(editor, anchor));
                 parts.extend(self.keybinding_mark_hover_parts(editor, anchor));
+                parts.extend(self.text_decoration_hover_parts(editor, anchor));
                 parts.extend(self.debug_inline_value_hover_parts(editor, anchor));
                 parts.extend(self.coverage_hover_parts(editor, anchor));
                 parts.extend(self.inline_completions_hover_parts(editor, anchor));
@@ -937,7 +941,7 @@ impl Workbench {
         let mut parts = operation.parts.clone();
         if operation.state == State::WaitingForAsyncShowingLoading {
             let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None, copy_content: None });
         }
         let complete = operation.state == State::Idle;
         let (insist, focus, keyboard, initial_mouse) = (operation.insist, operation.focus, operation.source == HoverSource::Keyboard, operation.initial_mouse);
@@ -1015,7 +1019,7 @@ impl Workbench {
             let uri = format!("command:editor.action.unicodeHighlight.showExcludeOptions?{}", encode_uri_component(&args.to_string()));
             let value = format!("{reason_text}&nbsp;[Adjust settings]({uri} \"Configure Unicode Highlight Options\")");
             let content = PartContent::Markdown(vec![json!({ "value": value, "isTrusted": true })]);
-            parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None });
+            parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None, copy_content: None });
         }
         parts
     }
@@ -1058,7 +1062,7 @@ fn marker_parts(editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
         }
         // MarkerSeverity.compare sorts the most severe first.
         let ordinal = 16 - decoration.marker.severity as usize;
-        parts.push(Part { participant: Participant::Marker, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Marker(decoration.marker.clone()), source: None });
+        parts.push(Part { participant: Participant::Marker, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Marker(decoration.marker.clone()), source: None, copy_content: None });
     }
     parts
 }

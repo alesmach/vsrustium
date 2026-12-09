@@ -12,7 +12,7 @@ use config::registry::Registry;
 use config::service::Settings;
 use config::workspace::Workspace;
 use exthost::extension_management::UserExtensions;
-use gpui::{AppContext, HeadlessAppContext, InputEvent, Modifiers, Pixels, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, WindowHandle, point, px, size};
+use gpui::{AppContext, HeadlessAppContext, InputEvent, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size};
 use serde_json::Value;
 
 use super::Workbench;
@@ -76,7 +76,7 @@ impl Fixture {
             .update_window(self.window.into(), |_, window, cx| {
                 let start = Instant::now();
                 if let Some(position) = scroll {
-                    let event = ScrollWheelEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
+                    let event = ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
                     window.dispatch_event(event.to_platform_input(), cx);
                 }
                 window.draw(cx).clear(cx);
@@ -128,6 +128,35 @@ fn editor_scroll_frame_time() {
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
+/// The editor of `editor_scroll_frame_time` with an extension's decorations on every line: a blame gutter as
+/// IntelliJ-style annotations set it (a `before` per line with CSS appended to `textDecoration`) and a bordered,
+/// colored range with a hover message.
+#[test]
+#[ignore]
+fn decorated_editor_scroll_frame_time() {
+    let mut fixture = fixture("decorated-editor");
+    let file = fixture.dir.join("folder/large.ts");
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            let id = crate::host_sync::snapshot_id(workbench.editors.active().unwrap());
+            let gutter = serde_json::json!({ "before": { "color": { "id": "editorLineNumber.foreground" }, "margin": "0 1.5em 0 0", "fontStyle": "normal", "fontWeight": "normal" } });
+            let range = serde_json::json!({ "backgroundColor": "rgb(63 185 80 / 40%)", "borderWidth": "0 0 2px 0", "borderStyle": "solid", "borderColor": "#e5534b", "borderRadius": "6px", "fontWeight": "700" });
+            let css = "none; display: inline-block; vertical-align: top; box-sizing: content-box; width: 30ch; padding: 0 1ch; font-size: 90%; background: var(--vscode-editorGutter-background); box-shadow: inset 2px 0 #4078c0; overflow: hidden; white-space: pre";
+            let gutters: Vec<Value> = (1..=20000).map(|line| serde_json::json!({ "range": { "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 1 }, "renderOptions": { "before": { "contentText": format!("3f31a22 2026-01-{:02} Author", line % 28 + 1), "textDecoration": css } } })).collect();
+            let ranges: Vec<Value> = (1..=20000).map(|line| serde_json::json!({ "range": { "startLineNumber": line, "startColumn": 17, "endLineNumber": line, "endColumn": 22 }, "hoverMessage": "Decoration hover message" })).collect();
+            for (key, options, decorations) in [("TextEditorDecorationType1", gutter, gutters), ("TextEditorDecorationType2", range, ranges)] {
+                workbench.answer_host_request("MainThreadTextEditors", "$registerTextEditorDecorationType", &[Value::from("test"), Value::from(key), options], window, cx).unwrap();
+                workbench.answer_host_request("MainThreadTextEditors", "$trySetDecorations", &[Value::from(id.clone()), Value::from(key), Value::from(decorations)], window, cx).unwrap();
+            }
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture.measure("Decorated editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
 #[test]

@@ -79,7 +79,7 @@ impl Workbench {
             self.activity_composite_item(tab, COMPACT_ACTIVITY_BAR, command, title, self.compact_activity_drag_icon(command), active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
-                .child(self.action_hover(title, command, hover))
+                .child(self.composite_hover(title, command, hover))
                 .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| match view {
                     SideBarView::Generated(id) => workbench.generated_activity_item_clicked(active, id, event, cx),
                     _ => workbench.activity_item_clicked(active, command, event, window, cx),

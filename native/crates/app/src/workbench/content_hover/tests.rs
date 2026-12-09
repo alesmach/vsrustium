@@ -106,7 +106,7 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
     workbench.update(cx, |workbench, cx| {
         let model_id = workbench.editors.active().unwrap().model_id;
         let (start, end) = (Position::new(0, 0), Position::new(0, 4));
-        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None };
+        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None, copy_content: None };
         let anchor = Anchor { model_id, line: 0, start: 0, end: 4 };
         workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
     });
@@ -167,6 +167,38 @@ fn the_copy_button_copies_the_part_and_announces_it(cx: &mut TestAppContext) {
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("some docs"));
     let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
     assert_eq!(status.as_deref(), Some("Copied to clipboard"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHover.test.ts "copies the link destination instead of the follow-link label": a link's hover copies
+/// its url (`hoverMessageCopyContent`), its accessible content stays the label.
+#[gpui::test]
+fn the_copy_button_copies_a_links_url(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "link-copy");
+    let url = "https://example.com/path?query=a%20b&other=1#fragment";
+    workbench.update_in(cx, |workbench, window, cx| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.set_selections(vec![crate::editor::Selection { anchor: Position::new(0, 0), head: Position::new(0, 4) }]);
+        drop(workbench.execute_command("type", vec![json!({ "text": url })], window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        let editor = workbench.editors.active().unwrap();
+        let anchor = Anchor { model_id: editor.model_id, line: 0, start: 0, end: 4 };
+        let parts = workbench.link_hover_parts(editor, anchor);
+        assert_eq!(parts.len(), 1, "the worker finds the link");
+        workbench.set_content_hover_result(Some(Shown { anchor, parts, complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
+    });
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let accessible = workbench.update_in(cx, |workbench, window, _| workbench.hover_accessible_content(Some(0), window));
+    assert!(accessible.contains("Follow link") && !accessible.contains(url), "{accessible}");
+    let button = cx.debug_bounds("content-hover-copy-0").expect("the copy button draws").center();
+    cx.simulate_click(button, gpui::Modifiers::none());
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(url));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -482,6 +514,7 @@ fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
     let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-scroll");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![json!({ "focus": true })], window, cx));
     cx.run_until_parked();
     let long = (0..80).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n\n");
@@ -651,5 +684,21 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (None, false, true));
     assert!(accessible_view(&workbench, cx).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHoverWidget.ts `_updateFont`: the hover's text takes the editor's line height, a code block in it the
+/// editor's font (editorMarkdownCodeBlockRenderer.ts `getFontInfo`).
+#[gpui::test]
+fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "font");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
+    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.content_hover.content_height.get());
+    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
+    let default = height(&workbench, cx);
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
+    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
+    // A paragraph and a code line, each 30px high at 20px for 18px at 12px.
+    assert_eq!(height(&workbench, cx) - default, 2. * 12.);
     std::fs::remove_dir_all(dir).unwrap();
 }

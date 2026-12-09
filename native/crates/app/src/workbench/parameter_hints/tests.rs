@@ -148,7 +148,7 @@ fn docs_taller_than_the_widget_scroll(cx: &mut TestAppContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let center = gpui::point(gpui::px(bounds.center().x), gpui::px(bounds.center().y));
-    cx.simulate_event(gpui::ScrollWheelEvent { position: center, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))), ..Default::default() });
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.parameter_hints.body_scroll.offset().y) < gpui::px(0.));
 }
@@ -175,4 +175,24 @@ fn the_docs_scroll_with_the_8px_scrollbar(cx: &mut TestAppContext) {
     assert_eq!(offset(cx), gpui::px(0.), "a press left of the 8px track does not scroll");
     cx.simulate_click(gpui::point(bounds.right() - gpui::px(4.), near_bottom), gpui::Modifiers::none());
     assert!(offset(cx) < gpui::px(0.), "a press on the track scrolls the docs");
+}
+
+/// parameterHintsWidget.ts `updateFont`: the widget's text takes the editor's font size and line height.
+#[gpui::test]
+fn the_hints_take_the_editor_font_size_and_line_height(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open(cx);
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
+    let signature = json!({ "signatures": [{ "label": "foo(a)", "parameters": [{ "label": "a" }] }], "activeSignature": 0, "activeParameter": 0 });
+    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.parameter_hints.widget_bounds.get().map(|bounds| bounds.size.height));
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
+    type_text(&workbench, cx, "(");
+    answer(&receiver, signature.clone(), cx);
+    // The signature row's 4px padding above and below one 30px line, the golden ratio of 20px.
+    assert_eq!(height(&workbench, cx), Some(38.));
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("editor.lineHeight", json!(40));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(height(&workbench, cx), Some(48.));
 }

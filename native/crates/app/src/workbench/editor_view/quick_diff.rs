@@ -113,7 +113,7 @@ pub struct QuickDiffs {
     /// `hiddenQuickDiffProviders`, read from profile storage once.
     hidden: Option<HashSet<String>>,
     /// The glyph under the pointer, by model id and line index, and the widths growing or shrinking back.
-    hovered_glyph: Option<(u32, usize)>,
+    pub(super) hovered_glyph: Option<(u32, usize)>,
     glyph_widths: std::cell::RefCell<HashMap<(u32, usize), Transition<1>>>,
 }
 

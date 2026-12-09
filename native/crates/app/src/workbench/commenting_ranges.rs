@@ -69,8 +69,8 @@ impl Workbench {
         });
     }
 
-    /// `workspaceHasCommenting`, `activeCursorHasCommentingRange`, `activeEditorHasCommentingRange` and
-    /// `activeCursorHasComment`.
+    /// `workspaceHasCommenting`, `activeCursorHasCommentingRange`, `activeEditorHasCommentingRange`,
+    /// `activeCursorHasComment` and `commentWidgetVisible` (a thread of the editor is expanded).
     pub(super) fn commenting_context(&self, context: &mut std::collections::HashMap<String, Value>) {
         context.insert("workspaceHasCommenting".into(), json!(self.comments_view_registered()));
         context.insert("commentingEnabled".into(), json!(!self.comments.commenting_disabled));
@@ -85,6 +85,7 @@ impl Workbench {
             thread.range.as_ref().is_some_and(|range| (line_of(range, "startLineNumber")..=line_of(range, "endLineNumber")).contains(&line))
         });
         context.insert("activeCursorHasComment".into(), json!(has_comment));
+        context.insert("commentWidgetVisible".into(), json!(self.comments.widgets.iter().any(|widget| widget.model_id == editor.model_id)));
     }
 
     fn commenting_ranges_of<'a>(&'a self, editor: &OpenEditor) -> impl Iterator<Item = &'a ControllerRanges> + Clone {

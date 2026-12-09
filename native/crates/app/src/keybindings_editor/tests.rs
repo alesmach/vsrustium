@@ -16,7 +16,7 @@ fn titled(id: &str, title: &str) -> MenuItem {
 /// `registerCommandWithTitle`: each menu item's command is registered too.
 fn model(items: &[Item], menu: &[MenuItem], registered: &[&str]) -> Model {
     let registered: Vec<&str> = menu.iter().map(|item| item.id.as_str()).chain(registered.iter().copied()).collect();
-    Model::new(items, items, menu, &registered)
+    Model::new(Os::Macintosh, items, items, menu, &registered)
 }
 
 /// The commands and keybinding labels of the rows that have a keybinding.
@@ -62,6 +62,15 @@ fn fetch_returns_default_keybindings() {
 fn fetch_returns_distinct_keybindings() {
     let items = [item("a1", "escape", None, true), item("a1", "escape", None, true)];
     assert_eq!(bound(&model(&items, &[], &[]).fetch("", false)), pairs(&[&items[0]]));
+}
+
+#[test]
+fn fetch_keeps_bindings_with_different_system_wide_scope_distinct() {
+    let items = [user("scope", "escape"), Item { system_wide: true, ..user("scope", "escape") }];
+    let entries = model(&items, &[], &[]).fetch("", false);
+    let mut scopes: Vec<bool> = of(&entries, "scope").iter().map(|entry| entry.row.system_wide).collect();
+    scopes.sort();
+    assert_eq!(scopes, [false, true]);
 }
 
 #[test]
@@ -205,6 +214,17 @@ fn filter_by_modifier_words() {
         let entries = model(&items, &[], &[]).fetch(search, false);
         assert_eq!(keybinding_matches_of(&entries, "a1"), [chord(expected), chord("")], "{search}");
     }
+}
+
+/// keybindingsEditorModel.ts `wordMatchesMetaModifier` on Linux: Super and meta name the Meta key, cmd does not.
+#[test]
+fn filter_by_linux_modifier_words() {
+    let items = [user("a1", "ctrl+meta+k"), user("b1", "ctrl+k")];
+    let linux = Model::new(Os::Linux, &items, &items, &[], &[]);
+    assert_eq!(keybinding_matches_of(&linux.fetch("super", false), "a1"), [chord("meta"), chord("")]);
+    assert_eq!(keybinding_matches_of(&linux.fetch("ctrl super", false), "a1"), [chord("ctrl meta"), chord("")]);
+    assert!(of(&linux.fetch("super", false), "b1").is_empty());
+    assert!(of(&linux.fetch("cmd", false), "a1").is_empty());
 }
 
 #[test]

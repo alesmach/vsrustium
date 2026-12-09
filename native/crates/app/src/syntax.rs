@@ -89,7 +89,7 @@ fn normalize_color(color: &str) -> Option<String> {
 /// of the whole document.
 #[derive(Default)]
 pub struct Tokenization {
-    grammar: Option<Grammar>,
+    grammar: Option<Rc<Grammar>>,
     /// Filled while drawing, so behind a RefCell.
     lines: RefCell<TokenStore>,
     /// Dropped whenever a line's tokens change (bracketPairsTree.ts `handleDidChangeTokens`).
@@ -137,7 +137,7 @@ impl TokenStore {
 }
 
 impl Tokenization {
-    pub fn new(grammar: Option<Grammar>) -> Self {
+    pub fn new(grammar: Option<Rc<Grammar>>) -> Self {
         Tokenization { grammar, lines: RefCell::default(), brackets: RefCell::default(), background_scheduled: Cell::new(false) }
     }
 
@@ -385,7 +385,6 @@ impl Tokenization {
     }
 
     /// `bracket_guides` of lines `range` over the pairs the brackets were colored with, or `pairs` without a grammar.
-    #[allow(clippy::too_many_arguments)]
     pub fn bracket_guides(&self, theme: &Theme, languages: &Languages, lines: &[String], language: &str, tab_size: usize, range: Range<usize>, cursor: Option<(usize, usize)>, options: &BracketGuideOptions) -> Vec<Vec<BracketGuide>> {
         if self.grammar.is_some() {
             return crate::brackets::bracket_guides(&self.brackets(theme, languages, lines).pairs_in_lines(range.clone()), lines, tab_size, range, cursor, options);
@@ -783,6 +782,18 @@ mod tests {
         Tokenization::new(None).force_retokenize(&lines);
     }
 
+    // Issue 116: each document compiled its own grammar (3.3 MB for TypeScript) and each token held its own scopes.
+    #[test]
+    fn documents_share_the_grammar_and_tokens_share_their_scopes() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let grammar = languages.grammars.grammar("typescript").unwrap();
+        assert!(Rc::ptr_eq(&grammar, &languages.grammars.grammar("typescript").unwrap()));
+        let (first, state) = grammar.tokenize_line("let a = 1;", None).unwrap();
+        let (second, _) = grammar.tokenize_line("let b = 2;", Some(&state)).unwrap();
+        assert!(Rc::ptr_eq(&first[0].scopes, &second[0].scopes), "{:?}", first[0].scopes.names());
+    }
+
     /// An edit that leaves a line's end state as it was retokenizes that line only; one that changes it carries on
     /// down, line by line, as far as the lines are read.
     #[test]
@@ -969,6 +980,34 @@ mod tests {
             bracket_scans.push(start.elapsed().as_secs_f64() * 1000.);
         }
         eprintln!("bracket selection scans {bracket_scans:.2?} ms");
+        // An extension decoration with its `before` content on every line, as the IntelliJ-style blame gutter sets
+        // them: each edit moves them all.
+        let lines = editor.document().lines.len();
+        editor.text_decorations = (0..lines).map(|line| crate::editor::decoration_types::TextDecoration::new("blame", crate::editor::Position::new(line, 0), crate::editor::Position::new(line, 0))).collect();
+        let gutter = |line: usize| crate::editor::injected_text::InjectedText {
+            position: crate::editor::Position::new(line, 0),
+            columns: 30.,
+            content: "3f31a22 Ada 2 days ago".into(),
+            wrap: crate::editor::injected_text::WrapWidth::Chars,
+            owner: crate::editor::injected_text::InjectionOwner::DecorationContent,
+            id: line * 2,
+            at_range_start: true,
+        };
+        editor.set_injected_text(crate::editor::injected_text::InjectionOwner::DecorationContent, (0..lines).map(gutter).collect());
+        let line = 25_020;
+        editor.move_to(crate::editor::Position::new(line, 0), false);
+        frame(editor, line, 0);
+        let mut times = Vec::new();
+        for column in 1..=41 {
+            let start = Instant::now();
+            editor.type_text("x").unwrap();
+            frame(editor, line, column);
+            background(editor);
+            times.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!("decorated, line {line}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms", times[20], times[38], times[40]);
+        p95s.push(times[38]);
         // `tokenizeIfCheap` and `hasAccurateTokensForLine`: on a file just opened, trim and comment tokenize no far lines.
         std::fs::write(&path, &text).unwrap();
         let document = crate::editor::TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();

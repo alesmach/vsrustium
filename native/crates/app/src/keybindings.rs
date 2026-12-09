@@ -28,13 +28,19 @@ pub enum Os {
     Linux,
 }
 
-/// This build's `OS`. Linux keeps the macOS table and labels until M23 ports its table (`default_table`).
-pub const OS: Os = if cfg!(target_os = "windows") { Os::Windows } else { Os::Macintosh };
+/// platform.ts `OS`: this build's, Linux for every OS that is neither macOS nor Windows.
+pub const OS: Os = if cfg!(target_os = "macos") {
+    Os::Macintosh
+} else if cfg!(target_os = "windows") {
+    Os::Windows
+} else {
+    Os::Linux
+};
 
-/// GPUI parses `secondary` as ctrl on Linux, where `OS` keeps the macOS table until M23 ports Linux's.
+/// GPUI's `secondary`: cmd on macOS, ctrl elsewhere, as `KeyMod.CtrlCmd`.
 #[cfg(test)]
 pub fn primary_keys(keys: &str) -> String {
-    keys.replace("secondary-", if OS == Os::Windows { "ctrl-" } else { "cmd-" })
+    keys.replace("secondary-", if OS == Os::Macintosh { "cmd-" } else { "ctrl-" })
 }
 
 /// One key press with its modifiers: a `KeyCodeChord` (`key` indexes `KEY_CODES`, 0 is `KeyCode.Unknown`), or a
@@ -74,6 +80,12 @@ impl Chord {
         let (key, shift) = match shifted {
             Some(index) => (US_UNSHIFTED_SYMBOLS.chars().nth(index).unwrap().to_string(), true),
             None => (keystroke.key.clone(), modifiers.shift),
+        };
+        // A lone modifier going up, which GPUI names after its `Modifiers` field.
+        let key = match key.as_str() {
+            "control" => "ctrl".to_string(),
+            "platform" => "meta".to_string(),
+            _ => key,
         };
         Chord { ctrl: modifiers.control, shift, alt: modifiers.alt, meta: modifiers.platform, key: key_from_user_settings(&key), scan_code: None }
     }
@@ -200,6 +212,21 @@ impl Chord {
             return None;
         }
         Some(format!("{}{}", self.with_modifiers(["ctrl+", "shift+", "alt+", "meta+"], "", ""), KEY_CODES[self.key].0))
+    }
+
+    /// `getSingleModifierDispatchChords` of one chord: `ctrl`, `shift`, `alt` or `meta` for that modifier key alone,
+    /// from the layout's keyboard mapper, else `USLayoutResolvedKeybinding._getSingleModifierChordDispatch`.
+    pub fn single_modifier_dispatch(&self) -> Option<&'static str> {
+        if let Some(mapper) = keyboard_mapper::current() {
+            return mapper.resolve_chord(self).first().and_then(|chord| mapper.single_modifier_dispatch(chord));
+        }
+        match (KEY_CODES[self.key].0, self.ctrl, self.shift, self.alt, self.meta) {
+            ("Ctrl", _, false, false, false) => Some("ctrl"),
+            ("Shift", false, _, false, false) => Some("shift"),
+            ("Alt", false, false, _, false) => Some("alt"),
+            ("Meta", false, false, false, _) => Some("meta"),
+            _ => None,
+        }
     }
 
     fn with_modifiers(&self, labels: [&str; 4], separator: &str, key: &str) -> String {
@@ -353,7 +380,8 @@ pub fn us_scan_code(key: usize) -> Option<&'static str> {
 #[derive(Clone, Debug)]
 pub struct Item {
     pub keybinding: Vec<Chord>,
-    /// The chords dispatch matches on; empty when any chord is a lone modifier or unknown.
+    /// The chords dispatch matches on; empty when any chord is a lone modifier or unknown, unless all are lone
+    /// modifiers (`shift shift`).
     pub chords: Vec<Chord>,
     pub bubble: bool,
     pub command: String,
@@ -389,7 +417,7 @@ impl Item {
     pub fn new(keybinding: Vec<Chord>, command: &str, args: Option<Value>, when: Option<Expr>, is_default: bool) -> Item {
         let bubble = command.starts_with('^');
         let command = command.strip_prefix('^').unwrap_or(command).to_string();
-        let chords = if keybinding.iter().any(Chord::is_modifier_key) { Vec::new() } else { keybinding.clone() };
+        let chords = dispatchable(&keybinding);
         Item { keybinding, chords, bubble, command, args, when, is_default, extension: None, system_wide: false, source_key: None, when_text: None }
     }
 
@@ -561,6 +589,11 @@ impl Resolver {
         let Some(pressed) = current_chords.iter().chain([&keypress]).map(Chord::dispatch).collect::<Option<Vec<String>>>() else {
             return Resolution::NoMatchingKb;
         };
+        self.resolve_dispatch(context, &pressed, log)
+    }
+
+    /// keybindingResolver.ts `resolve` of the dispatch strings pressed so far, the last one included.
+    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> Resolution {
         log.push(format!("| Resolving {}", pressed.join(",")));
         let Some(candidates) = self.map.get(&pressed[0]) else {
             log.push("\\ No keybinding entries.".into());
@@ -633,9 +666,18 @@ fn print_resolved_keybindings(output: &mut Vec<String>, input: &str, keybinding:
     }
 }
 
-/// `toEmptyArrayIfContainsNull(getDispatchChords())`.
+/// resolvedKeybindingItem.ts `chords`: `toEmptyArrayIfContainsNull(getDispatchChords())`, else those of
+/// `getSingleModifierDispatchChords()` (`shift shift`).
 fn dispatch_chords(chords: &[Chord]) -> Vec<String> {
-    chords.iter().map(Chord::dispatch).collect::<Option<Vec<_>>>().unwrap_or_default()
+    let dispatch = chords.iter().map(Chord::dispatch).collect::<Option<Vec<_>>>();
+    let single_modifier = || chords.iter().map(|chord| chord.single_modifier_dispatch().map(str::to_string)).collect::<Option<Vec<_>>>();
+    dispatch.or_else(single_modifier).unwrap_or_default()
+}
+
+/// The chords dispatch matches on: none when one is a lone modifier or unknown, unless each is a lone modifier.
+fn dispatchable(keybinding: &[Chord]) -> Vec<Chord> {
+    let lone_modifiers = || keybinding.iter().all(|chord| chord.single_modifier_dispatch().is_some());
+    if keybinding.iter().any(Chord::is_modifier_key) && !lone_modifiers() { Vec::new() } else { keybinding.to_vec() }
 }
 
 /// One rule per scan code keybinding of `rule`'s keys on the mapper's layout; the chords keep their key code for
@@ -657,7 +699,7 @@ fn resolve_item(mapper: &KeyboardMapper, rule: Item) -> Vec<Item> {
                 .zip(scan_chords)
                 .map(|(chord, scan)| Chord { ctrl: scan.ctrl, shift: scan.shift, alt: scan.alt, meta: scan.meta, key: chord.key, scan_code: Some(scan.scan_code) })
                 .collect();
-            let chords = if keybinding.iter().any(Chord::is_modifier_key) { Vec::new() } else { keybinding.clone() };
+            let chords = dispatchable(&keybinding);
             Item { keybinding, chords, ..rule.clone() }
         })
         .collect()
@@ -702,8 +744,8 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
 fn default_table(os: Os) -> &'static str {
     match os {
         Os::Windows => include_str!("keybindings/default-win.json"),
-        // shortcut: Linux has the macOS table until M23 adds default-linux.json (M23 row app/src/keybindings.rs:86).
-        Os::Macintosh | Os::Linux => include_str!("keybindings/default-macos.json"),
+        Os::Linux => include_str!("keybindings/default-linux.json"),
+        Os::Macintosh => include_str!("keybindings/default-macos.json"),
     }
 }
 

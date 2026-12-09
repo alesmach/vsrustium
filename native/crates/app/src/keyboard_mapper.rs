@@ -155,7 +155,7 @@ pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
 pub struct KeyboardMapper {
     /// The mapper's `_OS` is Linux, for Electron's OEM key accelerators.
     linux: bool,
-    /// The `_OS` its labels are in: this build's `OS`, so Linux keeps the macOS labels of its macOS table until M23.
+    /// The `_OS` its labels are in: this build's `OS`.
     os: Os,
     is_us_standard: bool,
     map_alt_gr_to_ctrl_alt: bool,
@@ -475,8 +475,7 @@ impl KeyboardMapper {
         Some(format!("{}{code}", with_modifiers(chord.modifiers(), ["ctrl+", "shift+", "alt+", "meta+"], "", "")))
     }
 
-    /// `_getSingleModifierChordDispatch`; the port has no single modifier keybindings (`shift shift`) yet.
-    #[cfg(test)]
+    /// `_getSingleModifierChordDispatch`: the dispatch string of a modifier key pressed alone, for `shift shift`.
     pub fn single_modifier_dispatch(&self, chord: &ScanCodeChord) -> Option<&'static str> {
         let name = SCAN_CODE_INFO[chord.scan_code].0;
         match (chord.ctrl, chord.shift, chord.alt, chord.meta) {

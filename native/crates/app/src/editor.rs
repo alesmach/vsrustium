@@ -42,7 +42,7 @@ pub mod folding;
 pub mod injected_text;
 pub(crate) mod in_place_replace;
 mod folding_controller;
-mod graphemes;
+pub(crate) mod graphemes;
 mod indentation;
 mod lines_operations;
 pub mod marker_decorations;
@@ -51,7 +51,7 @@ pub mod view_zones;
 pub mod view_state;
 pub mod minimap;
 pub mod model_service;
-mod mouse_selection;
+pub(crate) mod mouse_selection;
 mod multicursor;
 pub mod section_headers;
 pub mod smart_select;
@@ -635,7 +635,8 @@ pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
 
 thread_local! {
     /// `typicalFullwidthCharacterWidth / typicalHalfwidthCharacterWidth` of the editor font, as the UI thread measured
-    /// it; two cells before. The editor font is fixed (`EDITOR_FONT`), so one value serves every editor.
+    /// it; two cells before. One value serves every editor: the font of the editor measured last (`EditorMetrics::measure`),
+    /// which differs only where a `[lang]` block sets another `editor.fontFamily`.
     static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
 }
 
@@ -719,6 +720,8 @@ pub struct TextModel {
     /// When the extension host last opened this model (`$tryOpenDocument`): it stays open without an editor
     /// for `BoundModelReferenceCollection`'s 3 minutes after that.
     pub host_reference: Option<Instant>,
+    /// The text length when the host last opened it: `BoundModelReferenceCollection` holds 80 MB at most.
+    pub host_reference_length: usize,
     /// An untitled model the host opened for a path (`hasAssociatedFilePath`): dirty from the start, saved to that file.
     pub associated_file: bool,
     /// fileEditorInput.ts `preferredName`: the name an opener gave the resource's editor, kept while the model lives.
@@ -821,12 +824,24 @@ pub struct Scroll {
 
 /// `BoundModelReferenceCollection` maxAge.
 pub const HOST_REFERENCE_AGE: Duration = Duration::from_secs(3 * 60);
+/// `BoundModelReferenceCollection` maxLength.
+const HOST_REFERENCE_MAX_LENGTH: usize = 80 * 1024 * 1024;
+/// `BoundModelReferenceCollection` maxSize.
+const HOST_REFERENCE_MAX_COUNT: usize = 50;
+
+impl TextModel {
+    /// `BoundModelReferenceCollection.add` with `getValueLength`.
+    pub fn add_host_reference(&mut self, opened: Instant) {
+        self.host_reference = Some(opened);
+        self.host_reference_length = self.document.lines.iter().map(String::len).sum::<usize>() + self.document.lines.len().saturating_sub(1) * self.document.eol.len();
+    }
+}
 
 impl OpenEditor {
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -996,8 +1011,8 @@ pub struct EditorGroup {
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
-    /// `$registerTextEditorDecorationType` render options by decoration type key.
-    pub decoration_types: HashMap<String, serde_json::Value>,
+    /// `$registerTextEditorDecorationType` render options by decoration type key, read once.
+    pub decoration_types: HashMap<String, decoration_types::DecorationType>,
     pub disposed: model_service::DisposedModels,
     /// The workbench's `IUndoRedoService`, shared by its text models and its file edits.
     pub undo_redo: edit_stack::UndoService,
@@ -1648,13 +1663,43 @@ impl EditorGroup {
         self.release_models_except(now, |_| false);
     }
 
-    /// `release_models`, keeping the models the workbench `hold`s too (the SCM input boxes').
-    pub fn release_models_except(&mut self, now: Instant, hold: impl Fn(&OpenEditor) -> bool) {
+    /// `release_models`, keeping the models the workbench `hold`s too (the SCM input boxes'). Returns when the next
+    /// host reference expires.
+    pub fn release_models_except(&mut self, now: Instant, hold: impl Fn(&OpenEditor) -> bool) -> Option<Instant> {
+        let next_expiry = self.bound_host_references(now);
         let (kept, released) = std::mem::take(&mut self.models).into_iter().partition(|model| hold(model) || self.is_referenced(model, now));
         self.models = kept;
         for model in released.into_iter().filter(|model| Rc::strong_count(&model.model) == 1) {
             self.disposed.insert(model);
         }
+        next_expiry
+    }
+
+    /// `BoundModelReferenceCollection._cleanup`: from 60 host references the oldest go down to 50, and the oldest go
+    /// while the referenced text is over 80 MB. Returns when the next one left expires.
+    fn bound_host_references(&mut self, now: Instant) -> Option<Instant> {
+        let mut referenced: Vec<Rc<RefCell<TextModel>>> = Vec::new();
+        for editor in self.all_editors() {
+            let live = editor.text_model().host_reference.is_some_and(|opened| now.duration_since(opened) < HOST_REFERENCE_AGE);
+            if live && !referenced.iter().any(|model| Rc::ptr_eq(model, &editor.model)) {
+                referenced.push(editor.model.clone());
+            }
+        }
+        referenced.sort_by_key(|model| std::cmp::Reverse(model.borrow().host_reference));
+        let keep = if referenced.len() >= HOST_REFERENCE_MAX_COUNT * 6 / 5 { HOST_REFERENCE_MAX_COUNT } else { referenced.len() };
+        let mut length = 0;
+        let mut next_expiry: Option<Instant> = None;
+        for (index, model) in referenced.iter().enumerate() {
+            let mut model = model.borrow_mut();
+            length += model.host_reference_length;
+            if index >= keep || length > HOST_REFERENCE_MAX_LENGTH {
+                model.host_reference = None;
+                continue;
+            }
+            let expiry = model.host_reference.expect("live above") + HOST_REFERENCE_AGE;
+            next_expiry = Some(next_expiry.map_or(expiry, |next| next.min(expiry)));
+        }
+        next_expiry
     }
 
     /// textModelResolverService.ts `destroyReferencedObject`: a diff, multi diff or merge editor's side, a peek widget's

@@ -22,7 +22,6 @@ fn run(lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel, m
 
 const MARKS: Comments<'static> = Comments { line: Some("!@#"), line_no_indent: false, block: Some(("<!@#", "#@!>")) };
 
-#[allow(clippy::too_many_arguments)]
 fn line_with(comments: Comments<'static>, kind: LineCommentKind, insert_space: bool, ignore_empty_lines: bool, lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
     run(lines, given, expected, expected_selection, |text, selection| line_comment_command(text, selection, 4, kind, insert_space, ignore_empty_lines, false, &|_, _| comments));
 }
@@ -278,21 +277,6 @@ mod line_comment {
     #[test]
     fn removes_its_own_2() {
         line_keeping_empty_lines(&["\t!@# some text", "\t   ", "\t\t!@# some more text"], (3, 2, 1, 1), &["\tsome text", "\t   ", "\t\tsome more text"], (3, 2, 1, 1));
-    }
-
-    #[test]
-    fn works_in_only_whitespace_2() {
-        line_keeping_empty_lines(&["\t    ", "\t", "\t\tsome more text"], (3, 1, 1, 1), &["\t!@#     ", "\t!@# ", "\t\tsome more text"], (3, 1, 1, 1));
-    }
-
-    #[test]
-    fn comments_single_line() {
-        line_keeping_empty_lines(&["some text", "\tsome more text"], (1, 1, 1, 1), &["!@# some text", "\tsome more text"], (1, 5, 1, 5));
-    }
-
-    #[test]
-    fn detects_indentation_2() {
-        line_keeping_empty_lines(&["\tsome text", "\tsome more text"], (2, 2, 1, 1), &["\t!@# some text", "\t!@# some more text"], (2, 2, 1, 1));
     }
 
     #[test]

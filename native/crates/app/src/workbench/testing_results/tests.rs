@@ -87,7 +87,7 @@ fn an_opened_plain_text_message_shows_its_ansi_styles(cx: &mut TestAppContext) {
         workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
         let editor = workbench.message_editor().expect("the message's code editor");
         assert_eq!(editor.document().lines, vec!["got red line end".to_owned()]);
-        let styles: Vec<_> = workbench.text_decoration_styles(editor, 0, 4).into_iter().map(|(range, style)| (range, style.color, style.underline.is_some())).collect();
+        let styles: Vec<_> = workbench.text_decoration_styles(editor, &Workbench::decorations_on(editor, 0..=0), 0, 4).into_iter().map(|(range, style)| (range, style.color, style.underline.is_some())).collect();
         let red = workbench.theme.color("terminal.ansiRed").map(Into::into);
         assert_eq!(styles, vec![(4..7, red, false), (7..12, red, true)]);
     });
@@ -267,6 +267,7 @@ fn cmd_click_on_a_word_in_a_frame_opens_its_file_there(cx: &mut TestAppContext) 
 #[gpui::test]
 fn an_opened_diffable_message_shows_expected_and_actual_in_a_diff_editor(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("test-results-diff", TESTS, cx);
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, window, _| {
         add_results(workbench);
         workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "not equal", "expected": "1\n2", "actual": "1\n3", "contextValue": null, "location": null }));

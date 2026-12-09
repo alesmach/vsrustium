@@ -387,6 +387,29 @@ fn the_shown_repositories_come_back_with_their_sort_key(cx: &mut TestAppContext)
     });
 }
 
+/// scmViewService.ts `onDidAddRepository` 1.148.0: a repository found after loading finished (a submodule) that the
+/// stored state hid stays hidden; one it does not know shows.
+#[gpui::test]
+fn a_repository_found_after_loading_keeps_its_stored_hidden_state(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-late-repository", cx);
+    let shown = |workbench: &Workbench| workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let stored = json!({ "all": ["git:Git:file:///w/alpha", "git:Git:file:///w/beta", "git:Git:file:///w/alpha/sub"], "visible": [0, 1] });
+        workbench.workspace_storage.lock().unwrap().set("scm:view:visibleRepositories", stored.to_string());
+        workbench.restore_scm_view_state();
+        for (handle, root) in [(0, "/w/alpha"), (1, "/w/beta")] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root, false), window, cx));
+        }
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(2, "/w/alpha/sub", false), window, cx));
+        assert_eq!(shown(workbench), [0, 1]);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(3, "/w/gamma", false), window, cx));
+        assert_eq!(shown(workbench), [0, 1, 3]);
+    });
+}
+
 /// scmRepositoriesViewPane.ts `RepositoryTreeDataSource` in explorer mode: a repository expands into its artifact groups
 /// and a group with folders into a `ResourceTree` of its artifacts, single-child folders compressed; MainThreadSCM
 /// `$onDidChangeArtifacts` asks the expanded repository and groups again.

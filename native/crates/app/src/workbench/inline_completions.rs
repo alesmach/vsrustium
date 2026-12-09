@@ -837,7 +837,7 @@ impl Workbench {
     }
 
     fn ghost_text_row(&self, text: String, italic: bool) -> gpui::Div {
-        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(EDITOR_FONT).text_color(self.foreground_or("editorGhostText.foreground"));
+        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(self.editors.active().map_or(EDITOR_FONT, |editor| self.editor_font_family(editor))).text_color(self.foreground_or("editorGhostText.foreground"));
         if let Some(background) = self.theme.color("editorGhostText.background") {
             row = row.bg(background);
         }
@@ -874,7 +874,7 @@ impl Workbench {
             return Vec::new();
         }
         let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-        vec![Part { participant: Participant::InlineCompletions, ordinal: 0, start, end, content: PartContent::InlineCompletions, source: None }]
+        vec![Part { participant: Participant::InlineCompletions, ordinal: 0, start, end, content: PartContent::InlineCompletions, source: None, copy_content: None }]
     }
 
     /// hoverParticipant.ts `suggestHoverAnchor` for `CONTENT_EMPTY`: the empty area after line `line` anchors at

@@ -137,6 +137,56 @@ fn files_dropped_from_finder_copy_into_the_folder_under_the_pointer(cx: &mut Tes
     std::fs::remove_dir_all(&finder).unwrap();
 }
 
+/// fileImportExport.ts `getMergeFileEdits` on a move: files replace, folders merge recursively, a symbolic link moves
+/// as is, and the emptied source folders are deleted.
+#[test]
+fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources() {
+    let dir = std::env::temp_dir().join(format!("vsrustium-merge-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["src/f/deep", "dst/f/deep", "elsewhere"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    for (file, text) in [("src/f/x.txt", "new"), ("src/f/deep/y.txt", "y"), ("dst/f/x.txt", "old"), ("dst/f/deep/z.txt", "z")] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
+    assert!(super::can_merge_folders(&dir.join("src/f"), &dir.join("dst/f")));
+    assert!(!super::can_merge_folders(&dir.join("src/f/x.txt"), &dir.join("dst/f/x.txt")));
+
+    let edits = super::merge_file_edits(&[dir.join("src/f")], &dir.join("dst"), false);
+    files::operations::apply(&mut files::disk::Disk, edits, None).unwrap();
+    assert!(!dir.join("src/f").exists(), "the emptied source folders are deleted");
+    assert_eq!(std::fs::read_to_string(dir.join("dst/f/x.txt")).unwrap(), "new");
+    assert_eq!(names(&dir.join("dst/f/deep")), ["y.txt", "z.txt"]);
+    #[cfg(unix)]
+    assert!(std::fs::symlink_metadata(dir.join("dst/f/link")).unwrap().is_symlink());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerViewer.ts `doHandleExplorerDrop` via `ExternalFileImport`: a dropped folder whose name the target has
+/// merges into it (the skipped dialog picks Merge, its first button).
+#[gpui::test]
+fn a_dropped_folder_merges_into_the_existing_one(cx: &mut TestAppContext) {
+    let (dir, _workbench, cx) = explorer("explorer-import-merge", cx);
+    std::fs::create_dir_all(dir.join("sub/inner")).unwrap();
+    std::fs::write(dir.join("sub/inner/kept.txt"), "kept").unwrap();
+    let finder = dir.with_extension("finder");
+    std::fs::create_dir_all(finder.join("inner")).unwrap();
+    std::fs::write(finder.join("inner/added.txt"), "added").unwrap();
+    // sub's row; a drop on a root would ask to add the folder to the workspace first.
+    let at = point(px(120.), px(107.));
+    let paths = gpui::ExternalPaths(vec![finder.join("inner")].into());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: at, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: at });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: at });
+    cx.run_until_parked();
+    assert_eq!(names(&dir.join("sub/inner")), ["added.txt", "kept.txt"]);
+    assert_eq!(names(&finder.join("inner")), ["added.txt"], "an import copies");
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&finder).unwrap();
+}
+
 #[gpui::test]
 fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("explorer-ops", cx);
@@ -144,8 +194,9 @@ fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
 
     // Enter renames with the name before the extension selected; Cmd+A in the name editor selects all of it.
     // The window losing focus (Cmd+Tab away and back) keeps the name editor.
+    // fileActions.contribution.ts `renameFile`: Enter on macOS, F2 elsewhere.
     cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes(if crate::keybindings::OS == crate::keybindings::Os::Macintosh { "enter" } else { "f2" });
     cx.deactivate_window();
     cx.run_until_parked();
     cx.update(|window, _| window.activate_window());
@@ -305,8 +356,12 @@ fn copy_path_copies_the_selected_items_paths(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("explorer-copy-path", cx);
     let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
     select(&workbench, &dir.join("sub"), cx);
-    // fileCommands.ts: Shift+Alt+C and Ctrl+K Ctrl+Shift+C on Windows.
-    let (copy_path, copy_relative_path) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ("alt-cmd-c", "shift-alt-cmd-c") } else { ("shift-alt-c", "ctrl-k ctrl-shift-c") };
+    // fileCommands.ts: Shift+Alt+C and Ctrl+K Ctrl+Shift+C on Windows, the CtrlCmd keys elsewhere.
+    let (copy_path, copy_relative_path) = match crate::keybindings::OS {
+        crate::keybindings::Os::Macintosh => ("alt-cmd-c", "shift-alt-cmd-c"),
+        crate::keybindings::Os::Windows => ("shift-alt-c", "ctrl-k ctrl-shift-c"),
+        crate::keybindings::Os::Linux => ("ctrl-alt-c", "ctrl-shift-alt-c"),
+    };
     cx.simulate_keystrokes(copy_path);
     assert_eq!(clipboard(cx), dir.join("sub").to_string_lossy());
     cx.simulate_keystrokes(copy_relative_path);
