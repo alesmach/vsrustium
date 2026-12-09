@@ -1982,6 +1982,7 @@ version = "0.1.0"
 dependencies = [
  "config",
  "encoding_rs",
+ "libc",
  "notify",
  "regex",
  "serde",
