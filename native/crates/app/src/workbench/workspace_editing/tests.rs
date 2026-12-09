@@ -13,6 +13,48 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
+/// mainThreadWorkspace.ts `$getWorkspaceFolderLocations`: once the host asks, each folder's one location (itself)
+/// goes to it, now and after each folder change; a new host asks again.
+#[gpui::test]
+fn workspace_folder_locations_go_to_the_host_once_it_asks(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-folder-locations-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "a", "b"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
+    let workspace = Workspace::open(file);
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx));
+    cx.run_until_parked();
+    let locations = || messages.try_iter().filter(|message| message.method == "$acceptWorkspaceFolderLocations").map(|message| message.args[0][0].clone()).collect::<Vec<_>>();
+    let add_b = |cx: &mut gpui::VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![(dir.join("b"), None)], false, window, cx)));
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadWorkspace", method: "$getWorkspaceFolderLocations".into(), args: Vec::new() };
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)));
+    };
+    let location = |name: &str| {
+        let uri = exthost::scan::file_uri(&dir.join(name));
+        json!({ "folder": uri, "locations": [{ "uri": uri, "name": name }] })
+    };
+
+    ask(cx);
+    assert_eq!(locations(), [location("a")]);
+    ask(cx);
+    assert!(locations().is_empty(), "asked once");
+    add_b(cx);
+    assert_eq!(locations(), [location("a"), location("b")]);
+
+    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), false, window, cx)));
+    assert!(locations().is_empty(), "a new host has not asked");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings_and_host(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -33,7 +75,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     _ = messages.try_iter().count();
     let folder_names = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
 
-    let added = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![(dir.join("b/"), Some("B".into())), (dir.join("a"), None)], window, cx));
+    let added = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![(dir.join("b/"), Some("B".into())), (dir.join("a"), None)], false, window, cx));
     assert_eq!(added, Ok(()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"path\": \"b\"\n\t\t}\n\t]\n}");
     assert_eq!(folder_names(cx), ["a", "B"]);
@@ -45,7 +87,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     let delivered: Vec<_> = search_folders.args.iter().filter_map(exthost::session::folder_of_data).collect();
     assert_eq!(delivered, workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.clone()), "the session's search folders are the workspace's");
 
-    let removed = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), window, cx));
+    let removed = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), false, window, cx));
     assert_eq!(removed, Ok(()));
     assert_eq!(folder_names(cx), ["a"]);
     assert_eq!(settings.lock().unwrap().get_value(Some("files.trimFinalNewlines"), &overrides), Some(json!(false)));

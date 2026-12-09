@@ -99,6 +99,7 @@ impl Workbench {
 
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
         self.host.stop_extension_host();
+        self.host.folder_locations_requested = false;
         // MainThreadCommands: the commands the host registered.
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
             self.commands.dispose(&id, registration);

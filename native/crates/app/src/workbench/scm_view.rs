@@ -42,6 +42,19 @@ struct PreviousState {
 
 const VISIBLE_REPOSITORIES_KEY: &str = "scm:view:visibleRepositories";
 
+/// scmViewService.ts `compareRepositoryRootPaths`: segment by segment, so a repository comes right before the ones
+/// nested in it.
+fn compare_repository_root_paths(one: &str, other: &str) -> std::cmp::Ordering {
+    let (one, other): (Vec<&str>, Vec<&str>) = (one.split('/').collect(), other.split('/').collect());
+    for (one, other) in one.iter().zip(&other) {
+        let order = crate::explorer::compare_file_names(one, other);
+        if order.is_ne() {
+            return order;
+        }
+    }
+    one.len().cmp(&other.len())
+}
+
 /// `getProviderStorageKey`.
 fn scm_provider_storage_key(provider: &Provider) -> String {
     match provider.root_uri.is_null() {
@@ -172,6 +185,15 @@ impl Workbench {
         match change {
             ScmChange::None => return Outcome::done(),
             ScmChange::Registered(handle) => self.scm_registered(handle, args.get(7).cloned().unwrap_or(Value::Null), cx),
+            // scmViewService.ts `onDidAddRepository`'s autorun on `isHidden`, in the order of the changes.
+            ScmChange::HiddenChanged(changes) => {
+                for (handle, hidden) in changes {
+                    match hidden {
+                        true => self.remove_scm_repository_view(handle, cx),
+                        false => self.add_scm_repository_view(handle, cx),
+                    }
+                }
+            }
             ScmChange::Changed => {}
         }
         if method == "$spliceResourceStates" {
@@ -195,20 +217,10 @@ impl Workbench {
             self.editors.models.remove(index);
             self.editors_changed(cx);
         }
-        // scmViewService.ts `onDidRemoveRepository`: with none left shown the first repository shows, and the first
-        // shown repository takes the removed one's focus.
-        if method == "$unregisterSourceControl" {
-            self.eventually_finish_scm_loading(cx);
-            self.scm.visible.retain(|visible| Some(*visible) != handle);
-            if self.visible_scm_providers().is_empty() {
-                self.scm.visible.extend(self.scm_repositories().first().map(|provider| provider.handle));
-            }
-            self.sync_scm_tree_selection();
-            self.sync_scm_repository_menus();
-        }
-        if method == "$unregisterSourceControl" && self.scm.focused == handle {
-            self.scm.focused = None;
-            self.focus_scm_repository(self.visible_scm_providers().first().map(|provider| provider.handle));
+        if method == "$unregisterSourceControl"
+            && let Some(handle) = handle
+        {
+            self.remove_scm_repository_view(handle, cx);
         }
         self.load_scm_input();
         self.refresh_scm_status_entries();
@@ -227,25 +239,54 @@ impl Workbench {
             self.scm.input_models.insert(handle, (scheme.to_string(), path));
             self.editors_changed(cx);
         }
-        let focus = self.show_added_scm_repository(handle);
-        self.sync_scm_tree_selection();
-        self.sync_scm_repository_menus();
-        let visible = self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden);
-        if focus && visible && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
-            self.focus_scm_repository(Some(handle));
+        if self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden) {
+            self.add_scm_repository_view(handle, cx);
         }
         self.restore_scm_input(handle, cx);
         self.load_expanded_scm_artifacts(handle, cx);
     }
 
+    /// scmViewService.ts `addRepositoryView`: a repository registered or shown again, focused when nothing is.
+    fn add_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
+        self.eventually_finish_scm_loading(cx);
+        let focus = self.show_added_scm_repository(handle);
+        self.sync_scm_tree_selection();
+        self.sync_scm_repository_menus();
+        if focus && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
+            self.focus_scm_repository(Some(handle));
+        }
+    }
+
+    /// scmViewService.ts `removeRepositoryView`: a repository unregistered or hidden. With none left shown the first
+    /// repository shows, and the first shown repository takes the removed one's focus.
+    fn remove_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
+        self.eventually_finish_scm_loading(cx);
+        self.scm.visible.retain(|visible| *visible != handle);
+        if self.visible_scm_providers().is_empty() {
+            self.scm.visible.extend(self.scm_repositories().first().map(|provider| provider.handle));
+        }
+        self.sync_scm_tree_selection();
+        self.sync_scm_repository_menus();
+        if self.scm.focused == Some(handle) {
+            self.scm.focused = None;
+            self.focus_scm_repository(self.visible_scm_providers().first().map(|provider| provider.handle));
+        }
+    }
+
     /// scmViewService.ts `onDidAddRepository`: until repositories finish loading, `previousState` picks the shown ones:
     /// a repository it lacks shows them all, the first one it showed replaces those shown so far, and once one it
-    /// showed came, one it hid stays hidden. Else it shows in `multiple` selection mode or as the first shown one. False
-    /// when the focus stays as it is.
+    /// showed came, one it hid stays hidden. After that, one found later (a submodule) that it hid stays hidden too.
+    /// Else it shows in `multiple` selection mode or as the first shown one. False when the focus stays as it is.
     fn show_added_scm_repository(&mut self, handle: u64) -> bool {
         let single = self.scm_single_selection();
+        let key = self.scm.model.provider(handle).map(scm_provider_storage_key);
+        if let Some(previous) = self.scm.previous_state.as_ref().filter(|_| self.scm.finished_loading && self.scm.did_select_repository && !self.scm.visible.is_empty()) {
+            let index = previous.all.iter().position(|stored| Some(stored) == key.as_ref());
+            if index.is_some_and(|index| !previous.visible.contains(&(index as i64))) {
+                return false;
+            }
+        }
         if let Some(previous) = self.scm.previous_state.as_ref().filter(|_| !self.scm.finished_loading) {
-            let key = self.scm.model.provider(handle).map(scm_provider_storage_key);
             match previous.all.iter().position(|stored| Some(stored) == key.as_ref()) {
                 None => {
                     if !single || self.scm.visible.is_empty() {
@@ -284,9 +325,21 @@ impl Workbench {
             let key = scm_provider_storage_key(provider);
             all.iter().position(|stored| *stored == key).map_or(-1, |index| index as i64)
         });
-        let state = PreviousState { visible: visible.collect(), all };
+        let mut state = PreviousState { visible: visible.collect(), all };
         let stored = json!({ "all": state.all, "visible": state.visible, "sortKey": self.scm_repository_sort_key() });
         self.workspace_storage.lock().unwrap().set(VISIBLE_REPOSITORIES_KEY, stored.to_string());
+        // Repositories not found yet (submodules) keep their earlier visibility for when they come.
+        if let Some(previous) = self.scm.previous_state.take() {
+            for (index, key) in previous.all.iter().enumerate() {
+                if state.all.contains(key) {
+                    continue;
+                }
+                if previous.visible.contains(&(index as i64)) {
+                    state.visible.push(state.all.len() as i64);
+                }
+                state.all.push(key.clone());
+            }
+        }
         self.scm.previous_state = Some(state);
     }
 
@@ -338,7 +391,7 @@ impl Workbench {
         let mut providers: Vec<&Provider> = self.scm.model.providers.iter().filter(|provider| !provider.hidden).collect();
         match self.scm_repository_sort_key() {
             "name" => providers.sort_by_key(|provider| self.scm_repository_name(provider)),
-            "path" => providers.sort_by(|a, b| a.root_uri["path"].as_str().cmp(&b.root_uri["path"].as_str())),
+            "path" => providers.sort_by(|a, b| compare_repository_root_paths(a.root_uri["path"].as_str().unwrap_or_default(), b.root_uri["path"].as_str().unwrap_or_default())),
             _ => {}
         }
         providers
@@ -470,7 +523,7 @@ impl Workbench {
             .model
             .providers
             .iter()
-            .filter(|provider| provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
+            .filter(|provider| !provider.hidden && provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
             .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
     }
 
@@ -1002,24 +1055,33 @@ impl Workbench {
         let actions = self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx).gap(px(2.));
         let key = (provider.handle, group.handle);
         let selected = self.scm.selected == Some((provider.handle, group.handle, None));
-        // countBadge.css under fontRamp.css: 19px high and wide at least, 10px text, 6px after the actions.
+        // countBadge.css under fontRamp.css: 19px high, 10px text, 6px after the actions; scm.css 1.148.0: a box of
+        // `padding-inline: calc((spacing-size160 - 1ch) / 2)` around tabular digits, with a circle at least 19px wide
+        // centered on it (`::before`), which overflows the box of one digit; modernUI padding.css: a `spacing-size40`
+        // right margin over scm.css's 3px.
         let badge_selector = format!("scm-group-count-{}-{}", provider.handle, group.handle);
+        let count = group.resources.len().to_string();
+        let digit_width = super::panel::text_width("0", 10., window);
+        let box_width = 16. - digit_width + digit_width * count.len() as f32;
+        let circle_width = box_width.max(19.);
+        let overflow = (circle_width - box_width) / 2.;
         let badge = div()
             .debug_selector(move || badge_selector)
             .flex_none()
-            .ml(px(6.))
-            .min_w(px(19.))
+            .ml(px(6. - overflow))
+            .mr(px(4. - overflow))
+            .w(px(circle_width))
             .h(px(19.))
-            .px(px(6.))
             .rounded_full()
             .flex()
             .items_center()
             .justify_center()
             .text_size(px(10.))
             .line_height(px(11.))
+            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
             .bg(self.color("badge.background"))
             .text_color(self.color("badge.foreground"))
-            .child(group.resources.len().to_string());
+            .child(count);
         let id = gpui::SharedString::from(format!("scm-group-{}-{}", provider.handle, group.handle));
         let menu_context = context.clone();
         let menu_args = vec![Self::group_arg(provider, group)];
@@ -1128,9 +1190,14 @@ impl Workbench {
             .child(div().flex_none().whitespace_nowrap().when(resource.strike_through, |name| name.line_through()).child(name))
             .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(folder))
             .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
-            // scm.css `.monaco-icon-label::after`: a centered 16px box 5px after the label, at fontRamp.css's 11px.
+            // scm.css `.monaco-icon-label::after`: a centered 16px box 5px after the label, at fontRamp.css's 11px; 1.148.0
+            // `alignBadgeLastCharacter` centers only the last character there, the text before it on its left.
             .children(letter.map(|(letter, color)| {
-                div().flex_none().w(px(16.)).ml(px(5.)).flex().justify_center().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter)
+                let badge = div().flex_none().ml(px(5.)).flex().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color);
+                match super::file_decorations::split_badge_last_character(&letter) {
+                    Some((prefix, last)) => badge.whitespace_nowrap().children((!prefix.is_empty()).then_some(prefix)).child(div().flex_none().w(px(16.)).flex().justify_center().child(last)),
+                    None => badge.min_w(px(16.)).justify_center().whitespace_nowrap().child(letter),
+                }
             }))
     }
 
@@ -1214,18 +1281,22 @@ impl Workbench {
 
     /// A split button submenu (menuEntryActionViewItem.ts `DropdownWithDefaultActionViewItem`, `togglePrimaryAction`):
     /// the command last run from its dropdown, stored per workspace as `<submenu>_lastActionId`, else the first, and
-    /// a chevron that opens the submenu. None when the submenu has no commands.
-    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    /// a chevron that opens the submenu. None when the submenu has no commands. With `exclude_primary`
+    /// (`excludePrimaryActionFromDropdown`, no `togglePrimaryAction`) the first command stays the primary, the dropdown
+    /// leaves it out, and a checked primary paints `actionBar.toggledBackground` across both parts.
+    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, exclude_primary: bool, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let actions = crate::menus::menu_actions(&self.menus, submenu, context);
         let storage_key = format!("{submenu:?}_lastActionId");
-        let last = self.workspace_storage.lock().unwrap().get(&storage_key).map(str::to_string);
+        let last = (!exclude_primary).then(|| self.workspace_storage.lock().unwrap().get(&storage_key).map(str::to_string)).flatten();
         let commands = || actions.iter().filter_map(|action| match action {
-            crate::menus::MenuAction::Command { id, title, .. } => Some((id, title)),
+            crate::menus::MenuAction::Command { id, title, checked, .. } => Some((id, title, *checked)),
             _ => None,
         });
-        let (id, title) = commands().find(|(id, _)| last.as_ref() == Some(*id)).or_else(|| commands().next())?;
+        let (id, title, checked) = commands().find(|(id, ..)| last.as_ref() == Some(*id)).or_else(|| commands().next())?;
         let primary_selector = format!("split-button-primary-{id}");
         let primary = self.command_button(id, title.clone(), args.clone(), foreground, cx).debug_selector(move || primary_selector);
+        let primary_id = id.clone();
+        let toggled = (exclude_primary && checked).then(|| self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground")));
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let context = context.clone();
@@ -1248,17 +1319,38 @@ impl Workbench {
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                let mut actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                if exclude_primary {
+                    actions = without_command(actions, &primary_id);
+                }
                 workbench.show_context_menu_actions(actions, &context, bounds.get(), args.clone(), window, cx);
                 if let Some(menu) = workbench.context_menu.as_mut() {
                     menu.primary_action_storage_key = Some(storage_key.clone());
+                    menu.remember_primary_action = !exclude_primary;
                 }
             }))
             .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target(gpui::SharedString::from(format!("split-button-hover-{submenu:?}")), HoverContent::Text(submenu_title), HoverOptions::action_item()));
-        Some(div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).relative().flex().flex_none().pr(px(13.)).rounded(px(5.)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
+        let button = div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).debug_selector(move || format!("split-button-{submenu:?}")).relative().flex().flex_none().pr(px(13.)).rounded(px(5.));
+        Some(button.when_some(toggled, |button, toggled| button.bg(toggled)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
     }
 
+}
+
+/// `actions` without the command `id`, then `Separator.clean`: no separator first, last or after another.
+fn without_command(actions: Vec<crate::menus::MenuAction>, id: &str) -> Vec<crate::menus::MenuAction> {
+    let mut cleaned = Vec::new();
+    for action in actions {
+        match &action {
+            crate::menus::MenuAction::Command { id: command, .. } if command == id => continue,
+            crate::menus::MenuAction::Separator if matches!(cleaned.last(), None | Some(crate::menus::MenuAction::Separator)) => continue,
+            _ => cleaned.push(action),
+        }
+    }
+    if matches!(cleaned.last(), Some(crate::menus::MenuAction::Separator)) {
+        cleaned.pop();
+    }
+    cleaned
 }
 
 /// actionViewItems.ts `EventHelper.stop(e, true)` on mouse down: an action takes no focus and the header under it

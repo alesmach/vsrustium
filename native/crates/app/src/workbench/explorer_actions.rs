@@ -1128,9 +1128,22 @@ impl Workbench {
                 false => {
                     let moves: Vec<(PathBuf, PathBuf)> = sources.iter().map(|source| (source.clone(), target.join(file_name(source)))).collect();
                     let existing: Vec<String> = moves.iter().filter(|(_, new)| new.exists()).map(|(_, new)| file_name(new)).collect();
-                    // FILE_MOVE_CONFLICT: replacing asks first (getMultipleFilesOverwriteConfirm).
+                    // FILE_MOVE_CONFLICT: a folder that exists asks to merge or replace, anything else to replace.
                     let overwrite = !existing.is_empty();
-                    if overwrite {
+                    let can_merge = moves.iter().any(|(old, new)| new.exists() && can_merge_folders(old, new));
+                    if can_merge {
+                        match confirm_merge_or_replace(&workbench, cx, &existing).await {
+                            FolderConflict::Cancel => return,
+                            FolderConflict::Replace => {}
+                            FolderConflict::Merge => {
+                                let edits = merge_file_edits(&sources, &target, false);
+                                if let Err(error) = apply_bulk_edit(&workbench, cx, edits, format!("Move {suffix}"), confirm_undo == json!("verbose")).await {
+                                    notify_error(&workbench, cx, error).await;
+                                }
+                                return;
+                            }
+                        }
+                    } else if overwrite {
                         let (message, detail) = match existing.as_slice() {
                             [name] => (overwrite_message(name), "This action is irreversible!".to_string()),
                             names => (
@@ -1186,7 +1199,7 @@ impl Workbench {
         }
         let at = at.min(kept.len());
         kept.splice(at..at, moved);
-        self.update_workspace_folders(0, kept.len(), kept, window, cx)
+        self.update_workspace_folders(0, kept.len(), kept, false, window, cx)
     }
 
     /// The tree below its last row. A drop there has no target row (explorerViewer.ts `drop`), so it goes into the
@@ -1292,6 +1305,76 @@ fn markdown_bold(message: &str) -> StyledText {
 /// `getFileOverwriteConfirm`.
 fn overwrite_message(name: &str) -> String {
     format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?")
+}
+
+/// fileImportExport.ts `FolderConflictChoice`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FolderConflict {
+    Merge,
+    Replace,
+    Cancel,
+}
+
+/// fileImportExport.ts `confirmMergeOrReplace`: folders that already exist in the destination merge or are replaced.
+async fn confirm_merge_or_replace(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, names: &[String]) -> FolderConflict {
+    let mut detail = vec!["Merging combines the contents of the folders and replaces files with the same name.".to_string(), "This action is irreversible!".to_string()];
+    let message = match names {
+        [name] => format!("A folder with the name '{name}' already exists in the destination folder. Do you want to merge or replace it?"),
+        names => {
+            detail.insert(0, file_actions::file_names_message(names));
+            format!("The following {} files and/or folders already exist in the destination folder. Do you want to merge or replace them?", names.len())
+        }
+    };
+    let detail = detail.join("\n");
+    let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
+        true => None,
+        false => Some(dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &["Merge", "Replace", "Cancel"], None, cx)),
+    });
+    let button = match answer {
+        Ok(Some(answer)) => answer.await.map_or(2, |(button, _)| button),
+        Ok(None) => 0,
+        Err(_) => 2,
+    };
+    [FolderConflict::Merge, FolderConflict::Replace, FolderConflict::Cancel][button.min(2)]
+}
+
+/// fileImportExport.ts `isMergeableFolder`: a symbolic link moves, copies or is replaced as is.
+fn is_mergeable_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// fileImportExport.ts `canMergeFolders`.
+fn can_merge_folders(source: &Path, target: &Path) -> bool {
+    is_mergeable_folder(source) && is_mergeable_folder(target)
+}
+
+/// fileImportExport.ts `getMergeFileEdits`: `sources` move or copy into `target`; a folder that exists there merges
+/// recursively, a file replaces. A move deletes each merged source folder after its contents, not recursively, so it
+/// goes only once emptied.
+fn merge_file_edits(sources: &[PathBuf], target: &Path, copy: bool) -> Vec<FileEdit> {
+    let mut edits = Vec::new();
+    for source in sources {
+        collect_merge_file_edits(source, target, copy, &mut edits);
+    }
+    edits
+}
+
+fn collect_merge_file_edits(source: &Path, target: &Path, copy: bool, edits: &mut Vec<FileEdit>) {
+    let new = target.join(file_name(source));
+    if !can_merge_folders(source, &new) {
+        let options = FileEditOptions { overwrite: Some(true), copy: Some(copy), ..FileEditOptions::default() };
+        edits.push(match copy {
+            true => FileEdit::Copy { old: resource(source), new: resource(&new), options },
+            false => FileEdit::Rename { old: resource(source), new: resource(&new), options },
+        });
+        return;
+    }
+    for child in std::fs::read_dir(source).into_iter().flatten().flatten() {
+        collect_merge_file_edits(&child.path(), &new, copy, edits);
+    }
+    if !copy {
+        edits.push(FileEdit::Delete { old: resource(source), options: FileEditOptions { folder: Some(true), skip_trash_bin: Some(true), ..FileEditOptions::default() }, undoes_create: false });
+    }
 }
 
 /// `deleteFiles`: asks about unsaved changes, then for confirmation (`explorer.confirmDelete`), then deletes;
@@ -1415,10 +1498,19 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
             continue;
         }
         let name = file_name(&resource);
-        if target_names.contains(&name.to_lowercase()) && !confirm(workbench, cx, PromptLevel::Warning, overwrite_message(&name), Some("This action is irreversible!".into()), "Replace").await {
-            continue;
+        if target_names.contains(&name.to_lowercase()) {
+            if can_merge_folders(&resource, &target.join(&name)) {
+                match confirm_merge_or_replace(workbench, cx, std::slice::from_ref(&name)).await {
+                    FolderConflict::Cancel => continue,
+                    choice => imported.push((resource, choice == FolderConflict::Merge)),
+                }
+                continue;
+            }
+            if !confirm(workbench, cx, PromptLevel::Warning, overwrite_message(&name), Some("This action is irreversible!".into()), "Replace").await {
+                continue;
+            }
         }
-        imported.push(resource);
+        imported.push((resource, false));
     }
     if inaccessible > 0 {
         let message = match inaccessible {
@@ -1431,18 +1523,23 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
         return Ok(());
     }
     let label = match imported.as_slice() {
-        [resource] => format!("Import {}", file_name(resource)),
+        [(resource, _)] => format!("Import {}", file_name(resource)),
         _ => format!("Import {} resources", imported.len()),
     };
     let options = FileEditOptions { copy: Some(true), overwrite: Some(true), ..FileEditOptions::default() };
-    let targets: Vec<PathBuf> = imported.iter().map(|resource| target.join(file_name(resource))).collect();
-    let edits = imported.iter().zip(&targets).map(|(old, new)| FileEdit::Copy { old: resource(old), new: resource(new), options: options.clone() }).collect();
+    let mut edits = Vec::new();
+    for (old, merge) in &imported {
+        match merge {
+            true => edits.extend(merge_file_edits(std::slice::from_ref(old), target, true)),
+            false => edits.push(FileEdit::Copy { old: resource(old), new: resource(&target.join(file_name(old))), options: options.clone() }),
+        }
+    }
     apply_bulk_edit(workbench, cx, edits, label, confirm_before_undo).await?;
-    if let [target] = targets.as_slice()
+    if let [(old, false)] = imported.as_slice()
         && auto_open
-        && target.is_file()
+        && target.join(file_name(old)).is_file()
     {
-        let target = target.clone();
+        let target = target.join(file_name(old));
         let _ = workbench.update_in(cx, |workbench, window, cx| workbench.open_file(target, true, window, cx));
     }
     Ok(())

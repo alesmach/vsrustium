@@ -218,7 +218,7 @@ pub fn apply(fs: &mut impl WorkingCopyFiles, edits: Vec<FileEdit>, undo_redo_gro
     let mut groups: Vec<Vec<FileEdit>> = Vec::new();
     for edit in edits {
         match groups.last_mut() {
-            Some(group) if group[0].same_kind(&edit) => group.push(edit),
+            Some(group) if group[0].same_kind(&edit) && !is_delete_of_ancestor(&edit, group) => group.push(edit),
             _ => groups.push(vec![edit]),
         }
     }
@@ -229,6 +229,24 @@ pub fn apply(fs: &mut impl WorkingCopyFiles, edits: Vec<FileEdit>, undo_redo_gro
         undo.operations.push(perform(fs, &group, UndoInfo { undo_redo_group_id: Some(undo_group), is_undoing: false })?);
     }
     Ok(undo)
+}
+
+/// `isDeleteOfAncestor`: a group's deletes are all checked before any runs, so a folder deleted after its contents (a
+/// non-recursive delete of a folder the group just emptied) starts a group of its own.
+fn is_delete_of_ancestor(edit: &FileEdit, group: &[FileEdit]) -> bool {
+    let FileEdit::Delete { old: folder, .. } = edit else { return false };
+    group.iter().any(|other| matches!(other, FileEdit::Delete { old, .. } if is_equal_or_parent(old, folder)))
+}
+
+/// `extUriBiasedIgnorePathCase.isEqualOrParent`: path case counts only for Linux files.
+fn is_equal_or_parent(resource: &Resource, folder: &Resource) -> bool {
+    if resource.scheme != folder.scheme || !resource.authority.eq_ignore_ascii_case(&folder.authority) {
+        return false;
+    }
+    let ignore_case = resource.scheme != "file" || !cfg!(target_os = "linux");
+    let fold = |path: &str| if ignore_case { path.to_lowercase() } else { path.to_owned() };
+    let (path, folder) = (fold(&resource.path), fold(folder.path.trim_end_matches('/')));
+    path == folder || path.strip_prefix(&folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// `RenameOperation`, `CopyOperation`, `DeleteOperation` or `CreateOperation.perform` for a group of one kind: the

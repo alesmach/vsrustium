@@ -206,6 +206,22 @@ impl Workbench {
         self.tasks.active.iter().map(|active| active.task.clone()).collect()
     }
 
+    /// abstractTaskService.ts `_vetoRemoveFolders`: the running tasks of `folders`.
+    fn running_tasks_in_folders(&self, folders: &[PathBuf]) -> Vec<Task> {
+        let in_folders = |task: &Task| task.workspace_folder.as_ref().is_some_and(|root| folders.iter().any(|folder| super::workspace_editing::same_path(folder, root)));
+        self.running_tasks().into_iter().filter(in_folders).collect()
+    }
+
+    pub(super) fn task_remove_folders_vetoes(&self, folders: &[PathBuf]) -> Vec<String> {
+        self.running_tasks_in_folders(folders).iter().map(|task| format!("The task '{}' is running.", task.label)).collect()
+    }
+
+    pub(super) fn terminate_tasks_in_folders(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for task in self.running_tasks_in_folders(folders) {
+            self.terminate_task(&task, window, cx);
+        }
+    }
+
     pub(super) fn task_terminal(&self, task: &Task) -> Option<u32> {
         self.tasks.active.iter().find(|active| active.task.id == task.id).map(|active| active.terminal)
     }
@@ -1056,6 +1072,62 @@ mod tests {
         crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
         let open = workbench.read_with(cx, |workbench, _| WorkbenchMarkers(workbench).is_open(&dir.join("a.txt")));
         assert!(open);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// abstractWorkspaceEditingService.ts `confirmRemoveFolders` with the vetoes of abstractTaskService.ts and
+    /// debugService.ts: Cancel keeps the folder; Stop and Remove stops the task and the session and removes it once the
+    /// session ended; `force` (an extension's `updateWorkspaceFolders`) asks nothing.
+    #[gpui::test]
+    fn workspace_editing_asks_before_removing_a_folder_with_running_tasks_or_debug_sessions(cx: &mut gpui::TestAppContext) {
+        use config::workspace::Workspace;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-veto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["User", "a", "b"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let file = dir.join("w.code-workspace");
+        std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+        let workspace = Workspace::open(file);
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let running = |id: &str, folder: &str| ActiveTask { task: Task { id: id.into(), label: id.into(), workspace_folder: Some(dir.join(folder)), ..Task::default() }, key: id.into(), terminal: 99, start_id: None, collector: None, waiters: Vec::new(), busy: true, started: true };
+        workbench.update(cx, |workbench, _| {
+            workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+            workbench.tasks.active.extend([running("build", "a"), running("watch", "b")]);
+            let folder_uri = exthost::scan::file_uri(&dir.join("a"));
+            workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "attach" }), json!({}), Some(folder_uri), json!({})));
+        });
+        let folders = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+        let remove_first = |force: bool, cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(0, 1, Vec::new(), force, window, cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let answer = |button: usize, cx: &mut gpui::VisualTestContext| {
+            workbench.update(cx, |workbench, cx| {
+                let dialog = &workbench.dialogs[0].dialog;
+                assert_eq!((dialog.message.as_str(), dialog.detail.as_deref()), ("Remove the folder 'a'?", Some("The task 'build' is running.\nA debug session is running.\n\nRemoving stops them.")));
+                assert_eq!(dialog.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["Stop and Remove", "Cancel"]);
+                workbench.close_custom_dialog(button, cx);
+            });
+            cx.run_until_parked();
+        };
+
+        remove_first(false, cx);
+        answer(1, cx);
+        assert_eq!(folders(cx), ["a", "b"], "Cancel keeps the folder");
+        remove_first(false, cx);
+        answer(0, cx);
+        assert_eq!(folders(cx), ["a", "b"], "the folder stays until the debug session ended");
+        workbench.update_in(cx, |workbench, window, cx| workbench.session_ended("s", window, cx));
+        cx.run_until_parked();
+        assert_eq!(folders(cx), ["b"]);
+
+        remove_first(true, cx);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "force asks nothing");
+        assert_eq!(folders(cx), Vec::<String>::new());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

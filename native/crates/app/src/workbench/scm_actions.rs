@@ -411,8 +411,9 @@ impl Workbench {
         stored.unwrap_or_else(|| self.setting("scm.defaultViewSortKey").as_str().unwrap_or("path").to_string())
     }
 
+    /// scmViewPane.ts `getShowStructuralDiff`: shown unless the user hid them in this workspace.
     fn scm_show_structural_diff_stored(&self) -> bool {
-        self.workspace_storage.lock().unwrap().get(SHOW_STRUCTURAL_DIFF_KEY) == Some("true")
+        self.workspace_storage.lock().unwrap().get(SHOW_STRUCTURAL_DIFF_KEY) != Some("false")
     }
 
     /// The view title's `...`: `MenuId.SCMTitle` but its navigation group, with the view's args.

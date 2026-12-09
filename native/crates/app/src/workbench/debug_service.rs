@@ -78,6 +78,8 @@ pub struct DebugService {
     /// Ended sessions debugModel.ts keeps (`State.Inactive`) until a session of the same configuration starts.
     pub inactive_sessions: Vec<Session>,
     next_handle: u32,
+    /// `stopSessionsAndWaitForEnd`: told when their session ended, after its post-debug task.
+    end_waiters: Vec<(String, oneshot::Sender<()>)>,
     pub focus: DebugFocus,
     /// The scopes of the focused frame, then each expanded row's children by `(session, variablesReference)`.
     pub scopes: Vec<Variable>,
@@ -1195,6 +1197,29 @@ impl Workbench {
         receiver
     }
 
+    /// debugService.ts `onWillRemoveFolders`: the sessions whose root is one of `folders`.
+    fn sessions_in_folders(&self, folders: &[PathBuf]) -> Vec<String> {
+        let in_folders = |session: &&Session| session.folder_uri.as_ref().and_then(crate::debug::configuration_folder).is_some_and(|root| folders.iter().any(|folder| super::workspace_editing::same_path(folder, &root)));
+        self.debug.sessions.iter().filter(in_folders).map(|session| session.id.clone()).collect()
+    }
+
+    pub(super) fn debug_remove_folders_veto(&self, folders: &[PathBuf]) -> Option<String> {
+        (!self.sessions_in_folders(folders).is_empty()).then(|| "A debug session is running.".to_owned())
+    }
+
+    /// debugUtils.ts `stopSessionsAndWaitForEnd`: stops the sessions in `folders`; the receivers answer once each ended,
+    /// its post-debug task included.
+    pub(super) fn stop_debug_sessions_in_folders(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<()>> {
+        let mut ended = Vec::new();
+        for id in self.sessions_in_folders(folders) {
+            let (sender, receiver) = oneshot::channel();
+            self.debug.end_waiters.push((id.clone(), sender));
+            ended.push(receiver);
+            drop(self.stop_session(Some(id), false, false, window, cx));
+        }
+        ended
+    }
+
     /// debugSession.ts `terminate`: the parent of a child managed by it, else `terminate` when supported for a
     /// launch, else `disconnect` that terminates the debuggee.
     fn terminate_session(&mut self, session_id: String, restart: bool, window: &mut Window, cx: &mut Context<Self>) -> Reply {
@@ -1400,13 +1425,21 @@ impl Workbench {
         self.update_breakpoints_hint(cx);
         self.remove_run_to_cursor_breakpoint(cx);
         let post_debug_task = session.configuration["postDebugTask"].clone();
-        if !post_debug_task.is_null() {
-            cx.spawn_in(window, async move |this, cx| {
-                if let Err(message) = run_task(&this, cx, &post_debug_task).await {
-                    let _ = on_workbench(&this, cx, |workbench, _, _| workbench.notify_error(message));
-                }
-            })
-            .detach();
+        let (waiters, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.debug.end_waiters).into_iter().partition(|(id, _)| id == session_id);
+        self.debug.end_waiters = others;
+        let tell_waiters = |waiters: Vec<(String, oneshot::Sender<()>)>| waiters.into_iter().for_each(|(_, waiter)| {
+            let _ = waiter.send(());
+        });
+        match post_debug_task.is_null() {
+            true => tell_waiters(waiters),
+            false => cx
+                .spawn_in(window, async move |this, cx| {
+                    if let Err(message) = run_task(&this, cx, &post_debug_task).await {
+                        let _ = on_workbench(&this, cx, |workbench, _, _| workbench.notify_error(message));
+                    }
+                    tell_waiters(waiters);
+                })
+                .detach(),
         }
         if self.debug.focus.session.as_deref() == Some(session_id) {
             self.debug.focus = self.debug.focus_target(None, None);
@@ -1885,7 +1918,6 @@ async fn resolve_with_substituted_variables(this: &WeakEntity<Workbench>, cx: &m
 }
 /// The rest of `createSession` after the providers: variables, `resolveDebugConfigurationWithSubstitutedVariables`,
 /// the debugger check, then `doCreateSession` and `launchOrAttachToSession`.
-#[allow(clippy::too_many_arguments)]
 async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, folder_uri: Option<Value>, config: Value, unresolved: Value, options: Value, inputs: Vec<Value>, tasks: DebugTasks) -> Result<bool, String> {
     let debug_type = config["type"].as_str().unwrap_or_default().to_owned();
     let registered = on_workbench(this, cx, |workbench, _, _| workbench.debug.adapter_types.contains(&debug_type))?;

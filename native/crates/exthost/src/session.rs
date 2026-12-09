@@ -118,16 +118,17 @@ pub fn workspace_data(init: &Value, workspace: &Workspace) -> Value {
 
 /// `IWorkspaceData.folders`: each folder's `uri`, `name` and `index` (mainThreadWorkspace.ts `getWorkspaceData`).
 fn folders_data(workspace: &Workspace) -> Value {
-    let folders: Vec<Value> = workspace.folders.iter().enumerate().map(|(index, folder)| {
-        // The `UriComponents` of the folder's `uri`. A `file` folder's path is its fs path as opened (`scan::file_uri`),
-        // what the host got before folders carried a URI; another scheme's components are the URI's.
-        let uri = match folder.uri().scheme.as_str() {
-            "file" => file_uri(folder.fs_path()),
-            _ => folder.uri().to_json(),
-        };
-        json!({ "uri": uri, "name": folder.name, "index": index })
-    }).collect();
+    let folders: Vec<Value> = workspace.folders.iter().enumerate().map(|(index, folder)| json!({ "uri": folder_uri(folder), "name": folder.name, "index": index })).collect();
     json!(folders)
+}
+
+/// The `UriComponents` of the folder's `uri`. A `file` folder's path is its fs path as opened (`scan::file_uri`),
+/// what the host got before folders carried a URI; another scheme's components are the URI's.
+pub fn folder_uri(folder: &WorkspaceFolder) -> Value {
+    match folder.uri().scheme.as_str() {
+        "file" => file_uri(folder.fs_path()),
+        _ => folder.uri().to_json(),
+    }
 }
 
 /// The folder of a `folders_data` entry read back: a `file` folder at exactly the path it was sent with.

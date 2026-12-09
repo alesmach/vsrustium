@@ -150,6 +150,14 @@ fn a_focused_text_editor_is_an_input(cx: &mut TestAppContext) {
     assert_eq!(input, Some(Value::Bool(true)));
 }
 
+/// contextkeys.ts `WorkspaceHasVirtualContentContext`: an empty window has no virtual configuration.
+#[gpui::test]
+fn workspace_context_keys_have_no_virtual_content(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let virtual_content = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("workspaceHasVirtualContent").cloned());
+    assert_eq!(virtual_content, Some(Value::Bool(false)));
+}
+
 /// editor.contribution.ts: an untitled editor shows in `TextResourceEditor`, so `activeEditor` holds its id and
 /// markdown-language-features' Open as Preview, which asks for the text file editor, stays hidden.
 #[gpui::test]
@@ -176,6 +184,8 @@ fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     assert_eq!(press(&workbench, "cmd-k", cx, &calls).0, vec!["first".to_string()]);
     cx.executor().allow_parking();
     workbench.update(cx, |workbench, cx| workbench.start_keybindings_watcher(cx));
+    // fileService.ts `onDidWatchError`: the keybindings watcher reports to the window's.
+    workbench.read_with(cx, |workbench, _| assert!(std::sync::Arc::ptr_eq(&workbench.keybindings.watcher.as_ref().unwrap().error_handler().unwrap(), &workbench.watch_errors)));
     std::thread::sleep(std::time::Duration::from_millis(200));
     std::fs::write(&user_file, r#"[{ "key": "cmd+k", "command": "second" }]"#).unwrap();
     let mut ran = Vec::new();

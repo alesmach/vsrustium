@@ -127,6 +127,7 @@ fn workbench_migrations() -> Vec<Migration> {
     vec![
         move_unless_set("workbench.experimental.modernUIFrostedGlass", "workbench.modernUIFrostedGlass"),
         move_unless_set("workbench.experimental.modernUIFrostedGlassOpacity", "workbench.modernUIFrostedGlassOpacity"),
+        move_unless_set("workbench.editor.experimental.newTabButton", "workbench.editor.newTabButton"),
         migration("workbench.activityBar.visible", |value, _| {
             let mut pairs = vec![pair("workbench.activityBar.visible", None)];
             if *value == json!(false) {
@@ -570,7 +571,8 @@ mod tests {
 	"debug.autoExpandLazyVariables": true,
 	"extensions.autoUpdate": "onlyEnabledExtensions",
 	"search.experimental.quickAccess.preserveInput": true,
-	"workbench.startupEditor": "agentSessionsWelcomePage"
+	"workbench.startupEditor": "agentSessionsWelcomePage",
+	"workbench.editor.experimental.newTabButton": true
 }"#;
         let (dir, mut settings) = settings_with("contributions", user, "{}");
         migrate_configurations(&mut settings);
@@ -593,6 +595,8 @@ mod tests {
         assert_eq!(value("search.experimental.quickAccess.preserveInput"), None);
         assert_eq!(value("search.quickAccess.preserveInput"), Some(json!(true)));
         assert_eq!(value("workbench.startupEditor"), Some(json!("welcomePage")));
+        assert_eq!(value("workbench.editor.experimental.newTabButton"), None);
+        assert_eq!(value("workbench.editor.newTabButton"), Some(json!(true)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
