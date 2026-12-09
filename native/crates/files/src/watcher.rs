@@ -398,12 +398,19 @@ fn start(fs_events: &mut Backend, watches: &HashMap<u64, Watch>, root: &Path, re
     let metadata = match std::fs::metadata(root) {
         Ok(metadata) => metadata,
         Err(error) => {
+            let not_found = error.kind() == std::io::ErrorKind::NotFound;
             // nodejsWatcherLib.ts `watch` logs a stat error other than ENOENT; parcelWatcher.ts only traces a path
             // `isPathValid` cannot stat, and a covered request whose lstat fails (`removeDuplicateRequests`).
-            if !recursive && error.kind() != std::io::ErrorKind::NotFound {
+            if !recursive && !not_found {
                 let error = notify::Error::io(error).add_path(root.into());
                 eprintln!("[File Watcher] {}: {error}", root.display());
                 report(errors, &error);
+            }
+            // baseWatcher.ts `doMonitorWithExistingWatcher`: the covering recursive watch reports its creation, no poll.
+            // A missing path has no realpath, so its requested path is matched too (`/var` is `/private/var` on macOS).
+            let below_recursive = |watch: &Watch| watch.registered && watch.recursive && root.starts_with(&watch.root);
+            if not_found && (covered_by_recursive(watches, real_root) || watches.values().any(below_recursive)) {
+                return Started::Covered;
             }
             return Started::Suspended { missing: true };
         }
@@ -808,11 +815,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// parcelWatcher.ts `removeDuplicateRequests`, nodejsWatcherLib.ts `watch`: a watch below a recursive one whose path
-    /// does not exist is suspended, and only covered once the path is created. Its creation is reported once, by the
-    /// recursive watch.
+    /// baseWatcher.ts `doMonitorWithExistingWatcher`: a watch below a recursive one whose path does not exist is left to
+    /// that watch, not polled. Its creation is reported once, by the recursive watch.
     #[test]
-    fn a_missing_path_below_a_recursive_watch_is_suspended() {
+    fn a_missing_path_below_a_recursive_watch_is_covered() {
         let dir = std::env::temp_dir().join(format!("files-watch-covered-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -820,15 +826,10 @@ mod tests {
         let mut watcher = Watcher::new(move |batch| sender.send(batch).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("later.txt"), false, &[]).unwrap();
-        assert!(watcher.watches.lock().unwrap()[&2].suspended);
-        std::fs::write(dir.join("later.txt"), "").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while watcher.watches.lock().unwrap()[&2].suspended && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
         let (suspended, registered) = { let watches = watcher.watches.lock().unwrap(); (watches[&2].suspended, watches[&2].registered) };
         assert!(!suspended && !registered, "covered by the recursive watch");
-        // Past the next polls and the event batching.
+        std::fs::write(dir.join("later.txt"), "").unwrap();
+        // Past the event batching.
         std::thread::sleep(Duration::from_millis(500));
         let added = Change { path: dir.join("later.txt"), kind: ChangeType::Added };
         let reported = batches.try_iter().flatten().filter(|change| *change == added).count();
