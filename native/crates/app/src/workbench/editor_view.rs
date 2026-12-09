@@ -2496,8 +2496,6 @@ impl Workbench {
                     .flex()
                     .when(settings_file, |row| row.on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, window, cx| workbench.edit_setting_mouse_moved(model_id, index, window, cx))))
                     .children(self.diff_margin(editor, index, metrics))
-                    .children(self.quick_diff_glyph(editor, index, metrics, cx))
-                    .children(self.comment_glyph(editor, index, metrics, cx))
                     .child(
                         div()
                             .relative()
@@ -2509,6 +2507,9 @@ impl Workbench {
                     )
                     .child(self.gutter_mouse(number, index, cx))
                     .child(self.fold_control(index, collapsed, metrics, fold_control_color, fold_controls, cx))
+                    // Over the lane: a comment glyph's press is its own, not one on the content (mouseTarget.ts `.cldr`).
+                    .children(self.quick_diff_glyph(editor, index, metrics, cx))
+                    .children(self.comment_glyph(editor, index, metrics, cx))
                     .child(content)
                     .children(show_more)
             })
@@ -2518,28 +2519,56 @@ impl Workbench {
     }
 
     /// The line decorations lane with the folding control of a region starting on `index`, collapsed or not
-    /// (`folding-collapsed` stays visible, `folding-expanded` shows while the pointer is over the margin). A press
-    /// 4px or more into the lane and a release on the same line toggle the region (folding.ts `onEditorMouseDown`).
+    /// (`folding-collapsed` stays visible, `folding-expanded` shows while the pointer is over the margin). Only the
+    /// chevron, 0.625em of the icon's font wide (folding.css `::after`), takes presses: a press and a release on it
+    /// toggle the region (folding.ts `onEditorMouseDown`). A press elsewhere in the lane is a press on the content
+    /// left of the text (mouseTarget.ts `_hitTestMargin` without a `.cldr`), with the I-beam over it.
     fn fold_control(&self, index: usize, collapsed: Option<bool>, metrics: EditorMetrics, color: Rgba, hover_opacity: f32, cx: &mut Context<Self>) -> Div {
-        let lane_x = move |workbench: &Workbench, x: Pixels| f32::from(x) - workbench.text_area_left.get() - metrics.glyph_margin_width() - metrics.line_numbers_width;
-        let press = move |workbench: &mut Workbench, event: &MouseDownEvent| {
-            workbench.fold_mouse_down = (lane_x(workbench, event.position.x) >= 4.).then_some((index, true));
-        };
-        let mut lane = div()
+        let model_id = self.editors.active().expect("the lane draws with an editor open").model_id;
+        let lane = div()
+            .relative()
             .w(px(metrics.decorations_width))
             .flex_none()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, _| press(workbench, event)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, _, _| press(workbench, event)))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                // A quick diff glyph takes its own click (dirtydiffDecorator.ts), as a `.cldr` decoration.
+                if workbench.quick_diffs.hovered_glyph == Some((model_id, index)) {
+                    return;
+                }
+                window.focus(&workbench.editor_focus, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                workbench.click_text(index, 0., event.modifiers, event.modifiers.shift, event.click_count, cx);
+            }))
+            .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) && workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() {
+                    workbench.drag_select(index, 0., event.modifiers, cx);
+                }
+            }));
         let Some(collapsed) = collapsed.filter(|_| self.editors.active_diff().is_none()) else { return lane };
         let (name, opacity) = if collapsed { ("chevron-right", 1.) } else { ("chevron-down", hover_opacity) };
         // folding.css: the icon box is the lane's width, 2px right, the glyph at 140% of the editor font size.
-        let icon = self.icon(name, metrics.line_height, 1.4 * metrics.font_size, Rgba { a: color.a * opacity, ..color });
+        let icon_size = 1.4 * metrics.font_size;
+        let icon = self.icon(name, metrics.line_height, icon_size, Rgba { a: color.a * opacity, ..color });
         // review.css `.inline-comment`: the folding icons move 11px right of the comment glyphs.
         let left = if metrics.decorations_width > DECORATIONS_WIDTH { 13. } else { 2. };
-        lane = lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().cursor_pointer().child(icon));
-        lane
+        let chevron_width = 0.625 * icon_size;
+        let press = move |workbench: &mut Workbench, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Workbench>| {
+            cx.stop_propagation();
+            workbench.fold_mouse_down = Some((index, true));
+        };
+        let chevron = div()
+            .absolute()
+            .top_0()
+            .left(px(left + (DECORATIONS_WIDTH - chevron_width) / 2.))
+            .w(px(chevron_width))
+            .h(px(metrics.line_height))
+            .debug_selector(move || format!("fold-chevron-{index}"))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
+            .on_mouse_down(MouseButton::Middle, cx.listener(press))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+        lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().child(icon)).child(chevron)
     }
 
     /// Whether `visible` falls at or after the end of `line`, as a click on a collapsed region's ellipsis does.
