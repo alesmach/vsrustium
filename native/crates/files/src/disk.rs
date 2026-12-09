@@ -148,6 +148,72 @@ fn symlink(link: &Path, _source: &Path, target: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(link, target)
 }
 
+#[cfg(unix)]
+const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+
+/// diskFileSystemProvider.ts `openFileForRead` and `NamedPipe.readAll`: opened non-blocking, so a pipe without a writer
+/// does not block the open; a read with the writer open but no data yet is waited on (10ms, doubling to 100ms) until
+/// `cancelled`. The end of the pipe before any data fails, as a pipe that never had a writer cannot be told apart.
+#[cfg(unix)]
+fn read_named_pipe(file: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut pipe = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(file).map_err(|err| io_error(err, "open", file))?;
+    let mut content = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    let mut retry_delay = 10;
+    loop {
+        if cancelled() {
+            return Err(crate::plain_error("Canceled"));
+        }
+        match pipe.read(&mut chunk) {
+            Ok(0) if content.is_empty() => return Err(provider_error(UNAVAILABLE, "Named pipe has no data and no writer")),
+            Ok(0) => return Ok(content),
+            Ok(count) => {
+                content.extend_from_slice(&chunk[..count]);
+                retry_delay = 10;
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(retry_delay));
+                retry_delay = (retry_delay * 2).min(100);
+            }
+            Err(err) => return Err(io_error(err, "read", file)),
+        }
+    }
+}
+
+/// diskFileSystemProvider.ts `openFileForWrite` and `NamedPipe.write`: opening a named pipe waits for a reader, so it
+/// opens non-blocking and fails at once without one; a full pipe is waited on (10ms, doubling to 100ms), never retried
+/// from the start, as data that reached the pipe cannot be taken back.
+#[cfg(unix)]
+fn write_named_pipe(file: &Path, content: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    const ENXIO: i32 = 6;
+    let opened = std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(file);
+    let mut pipe = match opened {
+        Ok(pipe) => pipe,
+        Err(err) if err.raw_os_error() == Some(ENXIO) => return Err(provider_error(UNAVAILABLE, "Named pipe has no reader")),
+        Err(err) => return Err(io_error(err, "open", file)),
+    };
+    let mut written = 0;
+    let mut retry_delay = 10;
+    while written < content.len() {
+        match pipe.write(&content[written..]) {
+            Ok(count) => {
+                written += count;
+                retry_delay = 10;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(retry_delay));
+                retry_delay = (retry_delay * 2).min(100);
+            }
+            Err(err) => return Err(io_error(err, "write", file)),
+        }
+    }
+    Ok(())
+}
+
 /// Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
 #[cfg(windows)]
 fn symlink(link: &Path, source: &Path, target: &Path) -> std::io::Result<()> {
@@ -178,13 +244,19 @@ impl FileSystem for Disk {
         Ok(children)
     }
 
-    /// `openFileForRead`: a folder or anything but a regular file is refused.
-    fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>> {
+    /// `openFileForRead`: a folder or anything but a regular file or a named pipe is refused.
+    fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
         let file = path(resource)?;
         let metadata = std::fs::metadata(file).map_err(|err| io_error(err, "open", file))?;
         if metadata.is_dir() {
             return Err(provider_error(FILE_IS_A_DIRECTORY, "File is a directory"));
         }
+        #[cfg(unix)]
+        if std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type()) {
+            return read_named_pipe(file, cancelled);
+        }
+        #[cfg(not(unix))]
+        let _ = cancelled;
         if !metadata.is_file() {
             return Err(provider_error(UNAVAILABLE, "File is not a regular file"));
         }
@@ -194,6 +266,10 @@ impl FileSystem for Disk {
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()> {
         let file = path(resource)?;
         validate_write(file, create, overwrite)?;
+        #[cfg(unix)]
+        if std::fs::metadata(file).is_ok_and(|metadata| std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type())) {
+            return write_named_pipe(file, content);
+        }
         std::fs::write(file, content).map_err(|err| io_error(err, "open", file))
     }
 
@@ -207,7 +283,7 @@ impl FileSystem for Disk {
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()> {
         let target = path(resource)?;
         if use_trash {
-            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "only macOS sets a delete method"))]
             let mut context = trash::TrashContext::default();
             #[cfg(target_os = "macos")]
             trash::macos::TrashContextExtMacos::set_delete_method(&mut context, trash::macos::DeleteMethod::NsFileManager);

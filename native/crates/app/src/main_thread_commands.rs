@@ -151,12 +151,16 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         }
         ("MainThreadWorkspace", "$loadCertificates") => (Forwarded, |workbench, _, _, cx| workbench.load_certificates(cx)),
         ("MainThreadWorkspace", "$lookupAuthorization") => (Forwarded, |workbench, request, window, cx| workbench.lookup_authorization(&arg(&request, 0), window, cx)),
+        ("MainThreadWorkspace", "$getWorkspaceFolderLocations") => (Forwarded, |workbench, _, _, _| {
+            let workspace = workbench.workspace().cloned();
+            workbench.host.request_workspace_folder_locations(workspace.as_ref());
+            Outcome::done()
+        }),
         ("MainThreadWorkspace", "$resolveProxy") => (Forwarded, |workbench, request, _, cx| workbench.resolve_proxy(&arg(&request, 0), cx)),
         ("MainThreadWorkspace", "$lookupKerberosAuthorization") => (Forwarded, |workbench, request, _, cx| workbench.lookup_kerberos_authorization(&arg(&request, 0), cx)),
         (
             "MainThreadWorkspace",
             "$checkExists"
-            | "$getWorkspaceFolderLocations"
             | "$registerCanonicalUriProvider"
             | "$unregisterCanonicalUriProvider"
             | "$registerEditSessionIdentityProvider"
@@ -274,7 +278,9 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         }),
         ("MainThreadTextEditors", "$tryShowTextDocument") => (Blocking, |workbench, request, window, cx| Outcome::Ready(workbench.try_show_text_document(&arg(&request, 0), &arg(&request, 1), window, cx))),
         ("MainThreadTextEditors", "$registerTextEditorDecorationType") => (Blocking, |workbench, request, _, cx| {
-            workbench.editors.decoration_types.insert(arg(&request, 1).as_str().unwrap_or_default().to_string(), arg(&request, 2));
+            let order = workbench.editors.decoration_types.values().map(|decoration_type| decoration_type.order + 1).max().unwrap_or(0);
+            let decoration_type = crate::editor::decoration_types::DecorationType::new(&arg(&request, 2), order);
+            workbench.editors.decoration_types.insert(arg(&request, 1).as_str().unwrap_or_default().to_string(), decoration_type);
             cx.notify();
             Outcome::done()
         }),

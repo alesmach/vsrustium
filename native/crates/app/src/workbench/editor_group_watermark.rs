@@ -19,10 +19,12 @@ const EMPTY_WINDOW_ENTRIES: [Entry; 5] = [
     ("New Untitled Text File", "workbench.action.files.newUntitledFile", "new-file"),
 ];
 const WORKSPACE_ENTRIES: [Entry; 2] = [OPEN_CHAT, SHOW_COMMANDS];
-const OTHER_ENTRIES: [Entry; 3] = [
+pub(super) const OTHER_ENTRIES: [Entry; 5] = [
     ("Go to File", "workbench.action.quickOpen", "go-to-file"),
     ("Find in Files", "workbench.action.findInFiles", "search"),
-    ("Open Settings", "workbench.action.openGlobalSettings", "settings-gear"),
+    ("Start Debugging", "workbench.action.debug.start", "run"),
+    ("Toggle Terminal", "workbench.action.terminal.toggleTerminal", "terminal"),
+    ("Open Settings", "workbench.action.openSettings", "settings"),
 ];
 const MINIMUM_ENTRIES: usize = 3;
 

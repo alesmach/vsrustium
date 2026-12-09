@@ -170,8 +170,13 @@ impl Workbench {
         self.hide_action_widget(cx);
         let mut list = ActionList::new(items, Options::default());
         list.focus();
+        let scroll = ScrollHandle::new();
+        // actionList.ts `layout`: the row focused on open (the checked one) shows once the list has its height.
+        if let Some(row) = list.focused {
+            scroll.scroll_to_item(row);
+        }
         self.action_widget.shown = Some(Shown { list, looks, anchor, bar, owner, show_above: None, mouse_navigation: false });
-        self.action_widget.scroll = ScrollHandle::new();
+        self.action_widget.scroll = scroll;
         self.action_widget.take_focus = true;
         cx.notify();
     }

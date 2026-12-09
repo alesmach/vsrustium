@@ -42,7 +42,7 @@ pub mod folding;
 pub mod injected_text;
 pub(crate) mod in_place_replace;
 mod folding_controller;
-mod graphemes;
+pub(crate) mod graphemes;
 mod indentation;
 mod lines_operations;
 pub mod marker_decorations;
@@ -51,7 +51,7 @@ pub mod view_zones;
 pub mod view_state;
 pub mod minimap;
 pub mod model_service;
-mod mouse_selection;
+pub(crate) mod mouse_selection;
 mod multicursor;
 pub mod section_headers;
 pub mod smart_select;
@@ -1011,8 +1011,8 @@ pub struct EditorGroup {
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
-    /// `$registerTextEditorDecorationType` render options by decoration type key.
-    pub decoration_types: HashMap<String, serde_json::Value>,
+    /// `$registerTextEditorDecorationType` render options by decoration type key, read once.
+    pub decoration_types: HashMap<String, decoration_types::DecorationType>,
     pub disposed: model_service::DisposedModels,
     /// The workbench's `IUndoRedoService`, shared by its text models and its file edits.
     pub undo_redo: edit_stack::UndoService,

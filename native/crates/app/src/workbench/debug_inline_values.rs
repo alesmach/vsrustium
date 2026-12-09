@@ -187,14 +187,13 @@ impl Workbench {
                 continue;
             }
             let content = PartContent::Markdown(vec![json!({ "value": format_hover_content(&self.debug_inline_values.texts[injection.id]) })]);
-            parts.push(Part { participant: Participant::Markdown, ordinal: parts.len(), start: injection.position, end: injection.position, content, source: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: parts.len(), start: injection.position, end: injection.position, content, source: None, copy_content: None });
         }
         parts
     }
 }
 
 /// The providers' values, each value's line its segments by column joined with `, `.
-#[allow(clippy::too_many_arguments)]
 async fn provider_values(workbench: &WeakEntity<Workbench>, cx: &mut AsyncApp, session_id: &str, frame: &StackFrame, model_id: u32, uri: Value, handles: &[u64], view_ranges: &[(At, At)]) -> Vec<(usize, String)> {
     let range = |(start, end): (At, At)| json!({ "startLineNumber": start.0, "startColumn": start.1, "endLineNumber": end.0, "endColumn": end.1 });
     let stopped = range(((frame.line as u64, frame.column as u64 + 1), (frame.end_line as u64, frame.end_column as u64 + 1)));

@@ -309,15 +309,20 @@ impl Workbench {
             .rounded(px(8.))
             .border_1()
             .border_color(self.color("widget.border"))
-            .child(self.frosted_glass("editorWidget.background", 8.))
             .text_color(foreground)
             .text_size(px(13.))
             .line_height(px(18.2))
-            .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(message_row)
             .child(div().pt(px(16.)).flex().child(buttons.w_full()))
             .children(close);
+        // frostedGlass.css (1.148): the glass sits on `.dialog-shadow`, behind the dialog box's border.
+        let dialog_shadow = div()
+            .relative()
+            .rounded(px(8.))
+            .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
+            .child(self.frosted_glass_fill("editorWidget.background", 8.))
+            .child(dialog_box);
         Some(
             div()
                 .id("dialog-modal-block")
@@ -328,7 +333,7 @@ impl Workbench {
                 .justify_center()
                 .bg(rgba(0x00000080))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(dialog_box)
+                .child(dialog_shadow)
                 .into_any_element(),
         )
     }

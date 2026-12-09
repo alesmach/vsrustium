@@ -2,13 +2,13 @@
 //! typeHierarchyPeek.ts: the peek of the calls to or from the symbol at the cursor, or of its super- and subtypes,
 //! the item's file previewed on the left; and the `_executePrepareCallHierarchy`-family API commands.
 
-use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollWheelEvent, Stateful, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollEvent, Stateful, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
 use crate::commands::Outcome;
-use crate::editor::decoration_types::TextDecoration;
+use crate::editor::decoration_types::{Stickiness, TextDecoration};
 use crate::editor::{OpenEditor, PeekOwner, Position, TextDocument, VerticalReveal, Viewport, char_column, utf16_column};
 use crate::hierarchy_model::{Direction, HierarchyItem, HierarchyKind, HierarchyTree};
 use crate::language_features::Candidate;
@@ -300,9 +300,10 @@ impl Workbench {
         peek.viewport = viewport;
         let preview = &mut peek.editor;
         let position = |(line, column): (usize, usize)| Position::new(line - 1, char_column(&preview.document().lines[line - 1], column - 1));
-        let decorations = ranges.iter().map(|range| TextDecoration { key: HIERARCHY_DECORATION.into(), start: position(range.start), end: position(range.end), render_options: None }).collect();
+        // callHierarchyPeek.ts and typeHierarchyPeek.ts decorations.
+        let decorations = ranges.iter().map(|range| TextDecoration { stickiness: Stickiness::NeverGrowsWhenTypingAtEdges, ..TextDecoration::new(HIERARCHY_DECORATION, position(range.start), position(range.end)) }).collect();
         let full_range = ranges.iter().map(|range| range.start).min().zip(ranges.iter().map(|range| range.end).max()).map(|(start, end)| (position(start), position(end)));
-        preview.text_decorations = decorations;
+        preview.replace_decorations(HIERARCHY_DECORATION, decorations);
         if let Some((start, end)) = full_range {
             preview.reveal_range(start, end, VerticalReveal::Center, viewport);
         }
@@ -507,7 +508,7 @@ impl Workbench {
             .bg(self.color("peekViewResult.background"))
             .text_color(self.color("peekViewResult.lineForeground"))
             .children(elements)
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(ROW_HEIGHT)).y);
                 let Some(widget) = workbench.hierarchy_peek.widget.as_mut() else { return };
                 widget.tree_scroll = (widget.tree_scroll - delta).clamp(0., (count as f32 * ROW_HEIGHT - height).max(0.));

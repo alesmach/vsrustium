@@ -11,6 +11,7 @@ fn row(command: &str, keybinding: &str, when: &str, is_default: bool) -> Row {
         when: when.into(),
         is_default,
         source: if is_default { Source::System } else { Source::User },
+        system_wide: false,
     }
 }
 
@@ -107,6 +108,28 @@ fn remove_and_reset_user_keybindings() {
     assert_eq!(applied(Some(&content), &unbound, Change::Reset), json!([]));
     let content = file(json!([{ "key": "alt+c", "command": "-b" }, { "key": "alt+shift+c", "command": "-b" }, { "key": "escape", "command": "-b" }]));
     assert_eq!(applied(Some(&content), &unbound, Change::Reset), json!([]));
+}
+
+#[test]
+fn edit_remove_and_reset_the_last_matching_binding_preserve_siblings() {
+    let selected = json!({ "key": "escape", "command": "a", "when": "editorTextFocus", "args": { "value": 1 }, "systemWide": true });
+    let with = |field: &str, value: Value| {
+        let mut entry = selected.clone();
+        entry[field] = value;
+        entry
+    };
+    let siblings = vec![with("key", json!("alt+c")), with("args", json!({ "value": 2 })), with("when", json!("terminalFocus")), with("systemWide", json!(false)), selected.clone()];
+    let binding = Row { args: Some(json!({ "value": 1 })), system_wide: true, ..row("a", "escape", "editorTextFocus", false) };
+    let cases = [
+        (Change::Edit { key: "alt+x", when: Some("terminalFocus") }, with("key", json!("alt+c")), Some(json!({ "key": "alt+x", "command": "a", "when": "terminalFocus", "args": { "value": 1 }, "systemWide": true }))),
+        (Change::Remove, with("args", json!({ "value": 2 })), None),
+        (Change::Reset, with("systemWide", json!(false)), None),
+    ];
+    for (change, later_sibling, edited) in cases {
+        let content = file(Value::Array(siblings.iter().cloned().chain([selected.clone(), later_sibling.clone()]).collect()));
+        let expected: Vec<Value> = siblings.iter().cloned().chain(edited).chain([later_sibling]).collect();
+        assert_eq!(applied(Some(&content), &binding, change), Value::Array(expected));
+    }
 }
 
 #[test]
