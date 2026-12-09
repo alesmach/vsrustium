@@ -164,6 +164,9 @@ impl Workbench {
         // paneCompositePart.css: 4px after each title action.
         let actions = self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), self.foreground_or("sideBar.foreground"), cx).gap(gpui::px(4.)).into_any_element();
         let handle = pane.and_then(|pane| pane.handle.as_deref());
+        // The part the pane is in, whose background shows through the page as the pane headers take it (view_panes.rs).
+        let in_panel = self.view_container_of_view(id).is_some_and(|container| self.container_location(&container) == super::layout::Part::Panel);
+        let background = self.color(if in_panel { "panel.background" } else { "sideBar.background" });
         ViewPane {
             id,
             title: pane.and_then(|pane| pane.title.clone()).unwrap_or(name),
@@ -171,7 +174,7 @@ impl Workbench {
             actions: Some(actions),
             draws_more: false,
             show_actions: self.focused_webview_view() == Some(id),
-            body: self.webview_body(|panel| Some(panel.handle.as_str()) == handle).into_any_element(),
+            body: self.webview_body(|panel| Some(panel.handle.as_str()) == handle, background).into_any_element(),
         }
     }
 }

@@ -846,7 +846,8 @@ impl Workbench {
     /// A custom editor diff's webview, or its sides' split as a side by side editor's.
     pub(super) fn custom_editor_diff_body(&self, inline: bool, cx: &mut Context<Self>) -> gpui::Div {
         let tab = self.editors.active_tab().expect("the diff editor's tab");
-        let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side));
+        let background = self.color("editor.background");
+        let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side), background);
         match inline {
             true => side(DiffSide::Inline),
             false => self.side_by_side_split(side(DiffSide::Original).into_any_element(), side(DiffSide::Modified).into_any_element(), cx),
