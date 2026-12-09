@@ -317,7 +317,7 @@ fn contributed_view_commands_follow_the_display_language(cx: &mut TestAppContext
     let extension = scan_extension(&fixture, false).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
