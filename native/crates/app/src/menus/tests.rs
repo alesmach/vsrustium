@@ -369,6 +369,7 @@ fn layout_density_is_in_the_manage_menu_with_the_current_density_checked() {
 fn mnemonic_menu_label_drops_mnemonics() {
     assert_eq!(mnemonic_menu_label("Save A&&ll"), "Save All");
     assert_eq!(mnemonic_menu_label("Open (&&O)"), "Open ");
+    assert_eq!(mnemonic_menu_label("Open (&&Ж)"), "Open (Ж)");
     assert_eq!(mnemonic_menu_label("Fish & Chips"), "Fish & Chips");
 }
 

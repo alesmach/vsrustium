@@ -205,6 +205,464 @@ fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext)
     assert!(cx.debug_bounds("terminal-initial-hint-again").unwrap().origin.y > link.origin.y, "\"again.\" wraps");
 }
 
+/// terminal.clipboard.contribution.ts `pasteSelection`: Shift+Insert pastes the selection clipboard on Linux, through
+/// terminalClipboard.ts `shouldPasteTerminalText`: a trailing newline is dropped, more lines ask first.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn shift_insert_pastes_the_selection_clipboard(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-selection", "");
+    workbench.update(cx, |workbench, _| {
+        let app_root = workbench.app_root.clone();
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
+    });
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("selected".into())));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(pasted(), "selected", "the selection clipboard, not the clipboard");
+
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("rm -rf ~\n".into())));
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(pasted(), "rm -rf ~", "the trailing newline is not pasted");
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("a\nb".into())));
+    cx.simulate_keystrokes("shift-insert");
+    cx.run_until_parked();
+    assert_eq!(dialog_messages(&workbench, cx), ["Are you sure you want to paste 2 lines of text into the terminal?"]);
+    assert_eq!(pasted(), "", "nothing is pasted before the answer");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "ab", "Paste as one line");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminal.clipboard.contribution.ts `_paste`: `this._ctx.instance.focus()`, so Paste Selection run from elsewhere
+/// leaves the focus in the terminal it pastes into.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn paste_selection_focuses_the_terminal(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-selection-focus", "");
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("selected".into())));
+    focus_elsewhere(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.pasteSelection", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert!(terminal_focused(&workbench, cx), "the terminal has the focus");
+    assert_eq!(pasted(), "selected");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `pasteSelection` passes the clipboard string, empty when nothing is selected, to `_paste`, which focuses the terminal.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn paste_selection_with_an_empty_selection_clipboard_still_focuses_the_terminal(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-selection-empty", "");
+    assert!(cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()).is_none()), "the selection clipboard starts empty");
+    focus_elsewhere(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.pasteSelection", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert!(terminal_focused(&workbench, cx), "the terminal has the focus");
+    assert_eq!(pasted(), "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+thread_local! {
+    /// What the paste workbench's terminal process got, and what the workbench sent the extension host.
+    static PASTE_PROCESS: std::rc::Rc<std::cell::RefCell<String>> = std::rc::Rc::default();
+    static PASTE_HOST: std::cell::RefCell<Option<std::sync::mpsc::Receiver<crate::host_sync::HostMessage>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A workbench with `settings` (JSON members) in its user settings and the custom dialog (so a test can answer the
+/// multi-line prompt), and a terminal editor open on an extension pty, so `pasted` sees the bytes its process gets.
+fn paste_workbench<'a>(cx: &'a mut TestAppContext, name: &str, settings: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let comma = if settings.is_empty() { "" } else { ", " };
+    std::fs::write(dir.join("User/settings.json"), format!(r#"{{ "window.dialogStyle": "custom"{comma}{settings} }}"#)).unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, host) = std::sync::mpsc::channel();
+    PASTE_HOST.with(|receiver| *receiver.borrow_mut() = Some(host));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        let id = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Editor, PASTE_PROCESS.with(|process| process.clone()), window, cx);
+        workbench.open_terminal_editor(id, super::EditorTarget::SameGroup, window, cx);
+    });
+    cx.run_until_parked();
+    (workbench, cx, dir)
+}
+
+/// A terminal on an extension pty whose process input goes to `received`.
+fn extension_terminal(workbench: &mut Workbench, location: crate::workbench::terminal_view::TerminalLocation, received: std::rc::Rc<std::cell::RefCell<String>>, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>) -> u32 {
+    let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let id = workbench.add_terminal_at(launch, location, window, cx);
+    workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |data: &str| received.borrow_mut().push_str(data)));
+    id
+}
+
+/// The bytes the paste workbench's terminal process got since the last call.
+fn pasted() -> String {
+    PASTE_PROCESS.with(|process| std::mem::take(&mut *process.borrow_mut()))
+}
+
+/// The arguments of the `$acceptActiveTerminalChanged` messages the host got since the last call.
+fn active_terminal_changes() -> Vec<serde_json::Value> {
+    PASTE_HOST.with(|host| host.borrow().as_ref().unwrap().try_iter().filter(|message| message.method == "$acceptActiveTerminalChanged").map(|message| message.args[0].clone()).collect())
+}
+
+fn run_paste(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.paste", Vec::new(), window, cx));
+    cx.run_until_parked();
+}
+
+fn dialog_messages(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect())
+}
+
+/// Moves the focus out of the terminals.
+fn focus_elsewhere(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
+    let elsewhere = workbench.update(cx, |_, cx| cx.focus_handle());
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&elsewhere, cx);
+        assert!(!workbench.terminal_view.focus.is_focused(window));
+    });
+}
+
+fn terminal_focused(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> bool {
+    workbench.update_in(cx, |workbench, window, _| workbench.terminal_view.focus.is_focused(window))
+}
+
+/// terminal.clipboard.contribution.ts `paste` and `handleMouseEvent` (`rightClickBehavior: paste`) go through
+/// terminalClipboard.ts `shouldPasteTerminalText`: a trailing newline is dropped, more lines ask first.
+#[gpui::test]
+fn paste_and_right_click_paste_check_the_text(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-check", r#""terminal.integrated.rightClickBehavior": "paste""#);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo hi\n".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(pasted(), "echo hi", "the trailing newline is not pasted");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx), ["Are you sure you want to paste 2 lines of text into the terminal?"]);
+    assert_eq!(pasted(), "", "nothing is pasted before the answer");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "a\rb", "Paste");
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo hi\n".into()));
+    let center = cx.update(|window, _| window.bounds().center() - window.bounds().origin);
+    cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(pasted(), "echo hi", "a right-click paste drops the trailing newline too");
+
+    // terminal.clipboard.contribution.ts `handleMouseEvent`: Shift forces the context menu.
+    cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::shift());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Right, gpui::Modifiers::shift());
+    cx.run_until_parked();
+    assert_eq!(pasted(), "", "Shift+right-click does not paste");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()), "Shift+right-click opens the context menu");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.hide_context_menu(window, cx);
+        workbench.update_setting("terminal.integrated.rightClickBehavior", serde_json::json!("nothing"));
+    });
+    for (modifiers, menu) in [(gpui::Modifiers::none(), false), (gpui::Modifiers::shift(), true)] {
+        cx.simulate_mouse_down(center, gpui::MouseButton::Right, modifiers);
+        cx.simulate_mouse_up(center, gpui::MouseButton::Right, modifiers);
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()), menu, "`nothing` opens the menu only with Shift");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminalClipboard.ts `shouldPasteTerminalText`'s prompt: Cancel pastes nothing; "Do not ask me again" turns the
+/// warning to `never` only with Paste or Paste as one line; after the answer the terminal has the focus.
+#[gpui::test]
+fn the_multi_line_prompt_answers(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-prompt", "");
+    let warning = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.setting("terminal.integrated.enableMultiLinePasteWarning"));
+    let answer = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, button: usize, checked: bool| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.dialogs[0].checked = checked;
+            workbench.close_custom_dialog(button, cx);
+        });
+        cx.run_until_parked();
+    };
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    run_paste(&workbench, cx);
+    let detail = workbench.read_with(cx, |workbench, _| workbench.dialogs[0].dialog.detail.clone());
+    assert_eq!(detail.as_deref(), Some("Preview:\na\nb"));
+    // terminalClipboard.ts's mnemonics reach the dialog; dialog.ts `mnemonicButtonLabel(label, true)` shows none.
+    let buttons = workbench.read_with(cx, |workbench, _| workbench.dialogs[0].dialog.buttons.iter().map(|button| button.label.clone()).collect::<Vec<_>>());
+    assert_eq!(buttons, ["&&Paste", "Paste as &&one line", "Cancel"]);
+    for label in ["Paste", "Paste as one line", "Cancel"] {
+        assert!(cx.debug_bounds(format!("dialog-button-{label}").leak()).is_some(), "the dialog shows {label:?}");
+    }
+    answer(&workbench, cx, 2, true);
+    assert_eq!(pasted(), "", "Cancel pastes nothing");
+    assert_eq!(warning(&workbench, cx), "auto", "Cancel keeps the warning, checkbox or not");
+
+    run_paste(&workbench, cx);
+    focus_elsewhere(&workbench, cx);
+    answer(&workbench, cx, 0, true);
+    assert_eq!(pasted(), "a\rb");
+    assert!(terminal_focused(&workbench, cx), "the answered paste focuses the terminal");
+    assert_eq!(warning(&workbench, cx), "never", "Do not ask me again");
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("c\nd".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx), Vec::<String>::new(), "`never` does not ask");
+    assert_eq!(pasted(), "c\rd");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminalClipboard.ts `shouldPasteTerminalText`: `auto` does not ask when the shell is in bracketed paste mode.
+#[gpui::test]
+fn a_bracketed_paste_does_not_ask(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-bracketed", "");
+    workbench.update(cx, |workbench, _| {
+        let id = workbench.active_terminal_editor().unwrap();
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        workbench.terminal_view.instance_mut(id).unwrap().process(b"\x1b[?2004h", &colors);
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx), Vec::<String>::new());
+    assert_eq!(pasted(), "\x1b[200~a\rb\x1b[201~");
+    // Clipboard.ts `paste`: `ignoreBracketedPasteMode` drops the markers; the check still sees the mode, so no prompt.
+    workbench.update(cx, |workbench, _| workbench.update_setting("terminal.integrated.ignoreBracketedPasteMode", serde_json::json!(true)));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx), Vec::<String>::new());
+    assert_eq!(pasted(), "a\rb");
+    workbench.update(cx, |workbench, _| workbench.update_setting("terminal.integrated.enableMultiLinePasteWarning", serde_json::json!("always")));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx), ["Are you sure you want to paste 2 lines of text into the terminal?"], "`always` asks in bracketed paste mode too");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(pasted(), "a\rb", "the answered paste ignores the mode too");
+    workbench.update(cx, |workbench, _| workbench.update_setting("terminal.integrated.ignoreBracketedPasteMode", serde_json::json!(false)));
+    // The legacy `false` is `never`, also outside bracketed paste mode.
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("terminal.integrated.enableMultiLinePasteWarning", serde_json::json!(false));
+        let id = workbench.active_terminal_editor().unwrap();
+        let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
+        workbench.terminal_view.instance_mut(id).unwrap().process(b"\x1b[?2004l", &colors);
+    });
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx), Vec::<String>::new());
+    assert_eq!(pasted(), "a\rb");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminal.clipboard.contribution.ts `paste`: an empty clipboard still focuses the terminal; with no text the path
+/// of a file copied to the clipboard is pasted (terminalClipboard.test.ts "Clipboard resource fallback when text is
+/// empty").
+#[gpui::test]
+fn paste_takes_a_copied_file_without_text_and_focuses_on_an_empty_clipboard(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-empty", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    focus_elsewhere(&workbench, cx);
+    run_paste(&workbench, cx);
+    assert!(terminal_focused(&workbench, cx), "an empty paste focuses the terminal");
+    crate::clipboard::write_resources(&[dir.join("a b.png")]);
+    run_paste(&workbench, cx);
+    assert_eq!(pasted(), dir.join("a b.png").to_string_lossy());
+    // Only the first resource counts: a file after an untitled one is not pasted.
+    let file = crate::editor_history::file_uri_string(&dir.join("c.png"));
+    crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file]);
+    run_paste(&workbench, cx);
+    assert_eq!(pasted(), "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminal.clipboard.contribution.ts: Paste returns `_paste`'s promise, which waits for the prompt, so `runCommands`
+/// runs the next command only once the prompt is answered, Cancel included.
+#[gpui::test]
+fn the_next_command_waits_for_the_paste_prompt(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-pending", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    let run = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| {
+        let commands = serde_json::json!({ "commands": ["workbench.action.terminal.paste", { "command": "workbench.action.terminal.sendSequence", "args": { "text": "x" } }] });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("runCommands", vec![commands], window, cx)));
+        cx.run_until_parked();
+    };
+    // The process gets the paste, then the sequence.
+    for (button, expected) in [(0, "a\rbx"), (2, "x")] {
+        run(&workbench, cx);
+        assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+        assert_eq!(pasted(), "", "the sequence waits for the answer");
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
+        cx.run_until_parked();
+        assert_eq!(pasted(), expected);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminal.clipboard.contribution.ts `_paste`: `this._ctx.instance.focus()` after the prompt, so when another terminal
+/// became active meanwhile, the paste and the next keys both go to the terminal the paste was for, and the extension
+/// host hears that it is the active terminal again (mainThreadTerminalService.ts `$acceptActiveTerminalChanged`).
+#[gpui::test]
+fn the_answered_paste_focuses_its_own_terminal(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-target", "");
+    let (to_target, to_other) = (std::rc::Rc::default(), std::rc::Rc::<std::cell::RefCell<String>>::default());
+    let (target, other) = workbench.update_in(cx, |workbench, window, cx| {
+        let target = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, std::rc::Rc::clone(&to_target), window, cx);
+        let other = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, to_other.clone(), window, cx);
+        workbench.terminal_view.set_active(target);
+        workbench.sync_terminals_to_host();
+        (target, other)
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+    assert_ne!(target, other);
+    // terminalService.ts `showTerminal` of an extension (`show_extension_terminal`) makes another terminal active.
+    workbench.update(cx, |workbench, _| {
+        workbench.terminal_view.set_active(other);
+        workbench.sync_terminals_to_host();
+    });
+    assert_eq!(active_terminal_changes().last(), Some(&serde_json::json!(other)));
+    // `_paste`'s `focus()` comes before `paste()`: the host already knows the terminal is active when it gets the input.
+    let heard_at_input = std::rc::Rc::<std::cell::RefCell<Option<Vec<serde_json::Value>>>>::default();
+    workbench.update(cx, |workbench, _| {
+        let (to_target, heard_at_input) = (std::rc::Rc::clone(&to_target), std::rc::Rc::clone(&heard_at_input));
+        workbench.terminal_view.instance_mut(target).unwrap().process_input = Some(Box::new(move |data: &str| {
+            heard_at_input.borrow_mut().get_or_insert_with(active_terminal_changes);
+            to_target.borrow_mut().push_str(data);
+        }));
+    });
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(heard_at_input.borrow().as_deref(), Some([serde_json::json!(target)].as_slice()), "the host hears the paste's terminal is active before the paste's input");
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(to_target.borrow().as_str(), "a\rbx", "the paste and the next key reach the paste's terminal");
+    assert_eq!(to_other.borrow().as_str(), "", "the terminal that became active meanwhile gets nothing");
+    assert_eq!(pasted(), "", "nor does the terminal editor");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminal.clipboard.contribution.ts `_paste`: a terminal disposed while its prompt is open takes no focus when the
+/// prompt is answered.
+#[gpui::test]
+fn an_answered_paste_into_a_closed_terminal_keeps_the_focus(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-closed", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+    focus_elsewhere(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        workbench.kill_terminal(id, window, cx);
+    });
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert!(!terminal_focused(&workbench, cx), "the focus stays where it was");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The arguments of the `$acceptTerminalSelection` messages the host got since the last call.
+fn terminal_selections() -> Vec<serde_json::Value> {
+    PASTE_HOST.with(|host| host.borrow().as_ref().unwrap().try_iter().filter(|message| message.method == "$acceptTerminalSelection").map(|message| serde_json::Value::Array(message.args)).collect())
+}
+
+/// The paste's input clears the selection (xterm `SelectionService.clearSelection` -> `onSelectionChange`, and
+/// mainThreadTerminalService.ts `$acceptTerminalSelection`): the host hears the cleared value after the paste bytes,
+/// for a confirmed multi-line paste and for a direct one alike.
+#[gpui::test]
+fn a_paste_tells_the_host_the_selection_is_cleared(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-selection-cleared", r#""terminal.integrated.rightClickBehavior": "paste""#);
+    let id = workbench.read_with(cx, |workbench, _| workbench.active_terminal_editor().unwrap());
+    let center = cx.update(|window, _| window.bounds().center() - window.bounds().origin);
+    // `Some` once the paste's bytes reached the process: what the host had heard of the selection by then.
+    let heard_at_input = std::rc::Rc::<std::cell::RefCell<Option<Vec<serde_json::Value>>>>::default();
+    workbench.update(cx, |workbench, _| {
+        let heard_at_input = std::rc::Rc::clone(&heard_at_input);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |data: &str| {
+            heard_at_input.borrow_mut().get_or_insert_with(terminal_selections);
+            PASTE_PROCESS.with(|process| process.borrow_mut().push_str(data));
+        }));
+    });
+    for (clipboard, answers) in [("a\nb", true), ("echo hi", false)] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.terminal_data(id, b"some output", window, cx);
+            workbench.terminal_view.instance_mut(id).unwrap().select_all();
+            workbench.sync_terminals_to_host();
+        });
+        cx.run_until_parked();
+        assert_eq!(terminal_selections().len(), 1, "the host hears the selection");
+        *heard_at_input.borrow_mut() = None;
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(clipboard.into()));
+        cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        if answers {
+            assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+            workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+            cx.run_until_parked();
+        }
+        assert_ne!(pasted(), "", "{clipboard:?} was pasted");
+        assert_eq!(heard_at_input.borrow().as_deref(), Some([].as_slice()), "{clipboard:?}: the host still has the selection when the input arrives");
+        assert_eq!(terminal_selections(), [serde_json::json!([id, exthost::rpc::undefined()])], "{clipboard:?}: the host hears the cleared selection after the paste");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminal.clipboard.contribution.ts `handleMouseEvent`: `middleClickBehavior: paste` pastes the clipboard through
+/// the paste checks; `default` does not.
+#[gpui::test]
+fn middle_click_pastes_with_middle_click_behavior_paste(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-middle", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("echo hi\n".into()));
+    let center = cx.update(|window, _| window.bounds().center() - window.bounds().origin);
+    let middle_click = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_down(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    middle_click(cx);
+    assert_eq!(pasted(), "", "`default` does not paste the clipboard");
+    workbench.update(cx, |workbench, _| workbench.update_setting("terminal.integrated.middleClickBehavior", serde_json::json!("paste")));
+    middle_click(cx);
+    assert_eq!(pasted(), "echo hi");
+    // The click made the editor's terminal active; `_paste`'s `focus()` tells the host.
+    let editor = workbench.read_with(cx, |workbench, _| workbench.active_terminal_editor().unwrap());
+    workbench.update_in(cx, |workbench, window, cx| {
+        let panel = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, std::rc::Rc::default(), window, cx);
+        workbench.terminal_view.set_active(panel);
+        workbench.sync_terminals_to_host();
+    });
+    cx.run_until_parked();
+    active_terminal_changes();
+    middle_click(cx);
+    assert_eq!(pasted(), "echo hi");
+    assert_eq!(active_terminal_changes(), [serde_json::json!(editor)]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// terminalInstance.ts `focus()`: a middle click with `middleClickBehavior: default` focuses the terminal, and the
+/// host hears it is the active one.
+#[gpui::test]
+fn a_default_middle_click_tells_the_host_the_terminal_is_active(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-middle-default", "");
+    let center = cx.update(|window, _| window.bounds().center() - window.bounds().origin);
+    let editor = workbench.read_with(cx, |workbench, _| workbench.active_terminal_editor().unwrap());
+    workbench.update_in(cx, |workbench, window, cx| {
+        let panel = extension_terminal(workbench, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, std::rc::Rc::default(), window, cx);
+        workbench.terminal_view.set_active(panel);
+        workbench.sync_terminals_to_host();
+    });
+    cx.run_until_parked();
+    active_terminal_changes();
+    cx.simulate_mouse_down(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(active_terminal_changes(), [serde_json::json!(editor)]);
+    assert_eq!(pasted(), "", "`default` does not paste");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The content-width ui-pair: a terminal tab's icon is a `predefined-file-icon`, a 13px glyph 3px into its box.
 #[gpui::test]
 fn a_terminal_editor_tab_draws_its_icon_as_a_predefined_file_icon(cx: &mut TestAppContext) {
