@@ -371,6 +371,8 @@ pub(crate) struct WindowRequest {
     /// The size, place and mode of a restored window.
     pub ui: Option<windows_state::UiState>,
     pub profile: CliProfile,
+    /// windowsMainService.ts `noRecentEntry`: the window's folder and files stay out of the recently opened.
+    pub no_recent_entry: bool,
 }
 
 /// `--profile <name>` and `--profile-temp`: windowsMainService.ts `forceProfile` and `forceTempProfile`, given only
@@ -410,7 +412,7 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile } = request;
+    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -474,8 +476,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let new_window_dimensions = setting("window.newWindowDimensions").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
     // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
     let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
-    // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) keeps them out.
-    if !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
+    // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
+    // `noRecentEntry` keep them out.
+    if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
         add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), files.open.iter().map(|file| file.path.as_path()));
     }
     let workspace_trust = workspace_trust::WorkspaceTrust::new(shared_storage.clone(), workspace_trust::Startup {

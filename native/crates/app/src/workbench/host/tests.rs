@@ -132,6 +132,8 @@ pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::
             workbench.extension_development = request.development.is_some();
             workbench.development = request.development;
             workbench.extension_host_debug = request.host_debug;
+            // main.rs `open_window` resolves the window's profile from it.
+            workbench.cli_profile = request.profile;
             workbench
         })
     });
