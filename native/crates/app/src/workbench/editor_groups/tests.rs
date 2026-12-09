@@ -483,6 +483,38 @@ fn the_empty_window_watermark_lists_its_entries(cx: &mut TestAppContext) {
     assert_eq!(labels, ["Show All Commands", "Open Recent", "Open File or Folder", "New Untitled Text File"]);
 }
 
+/// editorGroupWatermark.ts `otherEntries`: a workspace fills its watermark from Go to File, Find in Files, Start
+/// Debugging (the `run` icon since 1.148), Toggle Terminal and Open Settings, all registered.
+#[gpui::test]
+fn the_workspace_watermark_fills_up_from_the_other_entries(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("watermark-workspace", &["a.txt"], cx);
+    use super::super::editor_group_watermark::OTHER_ENTRIES;
+    let registered = workbench.read_with(cx, |workbench, _| OTHER_ENTRIES.iter().filter(|entry| workbench.commands.get(entry.1).is_some()).count());
+    assert_eq!(registered, 5, "every other entry's command is registered");
+    assert!(OTHER_ENTRIES.contains(&("Start Debugging", "workbench.action.debug.start", "run")));
+}
+
+/// editorDropTarget.ts `dropIntoPromptElement`: a drag over the middle of a group with a code editor says how to drop
+/// into the editor; over a side it does not.
+#[gpui::test]
+fn a_drag_over_the_group_s_middle_shows_the_drop_into_editor_prompt(cx: &mut TestAppContext) {
+    use gpui::px;
+    let (_dir, _workbench, cx) = workbench_with("drop-into-prompt", &["a.txt", "b.txt"], cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let tab = cx.debug_bounds("tab-name-0").unwrap().center();
+    let lines = cx.debug_bounds("editor-view-lines").unwrap();
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(tab, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(tab + gpui::point(px(10.), px(10.)), gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(lines.center(), gpui::MouseButton::Left, none);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("drop-into-prompt").is_some(), "the middle");
+    cx.simulate_mouse_move(lines.left_center() + gpui::point(px(5.), px(0.)), gpui::MouseButton::Left, none);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("drop-into-prompt").is_none(), "a side splits");
+    cx.simulate_mouse_up(lines.left_center(), gpui::MouseButton::Left, none);
+}
+
 const TAB_LABELS: [&str; 6] = [".gitignore", "a.ts", "b.tsx", "d.py", "Dockerfile", "e.rs"];
 
 struct TabLabels;
