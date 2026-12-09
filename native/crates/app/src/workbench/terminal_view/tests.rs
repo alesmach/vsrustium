@@ -65,6 +65,8 @@ fn terminal_tabs_sit_inside_the_list_with_the_title_a_space_after_the_icon(cx: &
     let row = cx.debug_bounds(format!("terminal-tab-{id}").leak()).unwrap();
     let title = cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).unwrap();
     assert_eq!(row.origin.x - list.origin.x, px(1. + 4.));
+    // terminal.css 1.148: the list starts 4px below its container's top.
+    assert_eq!(row.origin.y - list.origin.y, px(4.));
     assert_eq!(title.origin.x - row.origin.x, px(8. + 16.));
 }
 

@@ -79,8 +79,8 @@ impl FileSystem for FileUserDataProvider {
         Disk.read_dir(&to_file_system_resource(resource))
     }
 
-    fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>> {
-        Disk.read_file(&to_file_system_resource(resource))
+    fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+        Disk.read_file(&to_file_system_resource(resource), cancelled)
     }
 
     /// `enforceAtomicWriteFile` gives the `.vsctmp` postfix diskFileSystemProvider.ts `doWriteFileAtomic` renames over

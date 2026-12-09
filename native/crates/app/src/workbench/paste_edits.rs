@@ -489,7 +489,7 @@ impl Workbench {
         self.editor_setting_value(editor, key).as_str().unwrap_or_default().to_owned()
     }
 
-    fn editor_setting_value(&self, editor: &OpenEditor, key: &str) -> Value {
+    pub(super) fn editor_setting_value(&self, editor: &OpenEditor, key: &str) -> Value {
         let document = editor.document();
         let overrides = config::configuration::Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) };
         self.settings.lock().unwrap().get_value(Some(key), &overrides).unwrap_or_default()

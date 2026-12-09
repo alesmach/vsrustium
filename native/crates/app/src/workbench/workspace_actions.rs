@@ -306,7 +306,6 @@ impl Workbench {
     }
 
     /// window.ts `vscode:configureAllowedUNCHost` for the permanent allow, Windows only.
-    #[allow(clippy::too_many_arguments)]
     fn allow_unc_host(&mut self, host: &str, permanently: bool, openables: Vec<Openable>, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
         files::unc::add_unc_host_to_allowlist(host);
         if permanently && cfg!(windows) {

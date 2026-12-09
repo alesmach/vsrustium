@@ -55,12 +55,11 @@ const LINE_NUMBERS_MIN_CHARS: usize = 5;
 const LINE_DECORATIONS_WIDTH: f32 = 10.;
 
 /// actions.ts `MenuId.EditorTitle` items of the multi diff editor: command, icon, title, order and `when`.
-const TITLE_ACTIONS: [(&str, &str, &str, f64, &str); 5] = [
+const TITLE_ACTIONS: [(&str, &str, &str, f64, &str); 4] = [
     ("multiDiffEditor.goToPreviousChange", "arrow-up", "Go to Previous Change", 1., "activeEditor == 'multiDiffEditor'"),
     ("multiDiffEditor.goToNextChange", "arrow-down", "Go to Next Change", 2., "activeEditor == 'multiDiffEditor'"),
     ("multiDiffEditor.collapseAll", "collapse-all", "Collapse All Diffs", 100., "activeEditor == 'multiDiffEditor' && !multiDiffEditorAllCollapsed"),
     ("multiDiffEditor.expandAll", "expand-all", "Expand All Diffs", 100., "activeEditor == 'multiDiffEditor' && multiDiffEditorAllCollapsed"),
-    ("multiDiffEditor.toggleFileList", "list-flat", "Toggle Files", 100001., "activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable"),
 ];
 
 /// The lines of a multi diff side: the empty model of an added or deleted file's missing side, or its model's.
@@ -188,16 +187,11 @@ impl Workbench {
         self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
     }
 
-    /// `isFileListVisible`: the list is visible and the editor fits both the diffs' and the list's minimum widths.
-    fn multi_diff_file_list_shown(&self, input: &MultiDiffInput) -> bool {
-        self.multi_diff_file_list_visible() && input.body_width.get() >= MIN_DIFF_EDITOR_WIDTH + MIN_FILE_LIST_WIDTH
-    }
-
     /// The split view's size of the list: the width the user dragged it to (`_preferredFileListWidth`), squeezed while
     /// the diffs need the room.
     fn multi_diff_file_list_width(&self, input: &MultiDiffInput) -> f32 {
         let preferred = self.profile_storage.lock().unwrap().get(FILE_LIST_WIDTH_KEY).and_then(|width| width.parse().ok()).unwrap_or(FILE_LIST_WIDTH);
-        preferred.min(input.body_width.get() - MIN_DIFF_EDITOR_WIDTH).max(MIN_FILE_LIST_WIDTH)
+        clamp_file_list_width(preferred, input.body_width.get())
     }
 
     /// `observableMultiDiffEditorFileListPosition`.
@@ -571,8 +565,6 @@ impl Workbench {
         context.insert("multiDiffEditorAllCollapsed".into(), json!(input.all_collapsed()));
         context.insert("multiDiffEditorFileListAvailable".into(), json!(true));
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
-        let shown = self.editors.active_multi_diff().is_some_and(|input| self.multi_diff_file_list_shown(input));
-        context.insert("multiDiffEditorFileListVisible".into(), json!(shown));
         context.insert("multiDiffEditorFileListViewMode".into(), json!(if self.multi_diff_tree_mode() { "tree" } else { "list" }));
         context.insert("multiDiffEditorFileListPosition".into(), json!(if self.multi_diff_file_list_on_left() { "left" } else { "right" }));
         if self.multi_diff_file_list_focus.is_focused(window) {
@@ -892,7 +884,7 @@ impl Workbench {
         let body_width = input.body_width.clone();
         let measure = canvas(
             move |bounds, window, cx| {
-                // The list shows or hides with the width, as the widget's `_width` autorun does.
+                // The list's width follows the editor's, as the widget's `layout` sets `_width`.
                 if body_width.replace(f32::from(bounds.size.width)) != f32::from(bounds.size.width) {
                     crate::workbench::part_view::redraw_after_frame(window, cx);
                 }
@@ -903,7 +895,7 @@ impl Workbench {
         .size_full();
         let body = div().flex_1().min_h_0().flex().relative().child(measure);
         let list = self.multi_diff_list(window, cx);
-        if !self.multi_diff_file_list_shown(input) {
+        if !self.multi_diff_file_list_visible() {
             return body.child(list);
         }
         let width = self.multi_diff_file_list_width(input);
@@ -993,7 +985,7 @@ impl Workbench {
         let Some((start, start_width)) = self.multi_diff_sash.drag else { return };
         let Some(input) = self.editors.active_multi_diff() else { return };
         let moved = if left { x - start } else { start - x };
-        let width = (start_width + moved).min(input.body_width.get() - MIN_DIFF_EDITOR_WIDTH).max(MIN_FILE_LIST_WIDTH);
+        let width = clamp_file_list_width(start_width + moved, input.body_width.get());
         self.profile_storage.lock().unwrap().set(FILE_LIST_WIDTH_KEY, width.to_string());
         cx.notify();
     }
@@ -1496,7 +1488,7 @@ impl Workbench {
 
     /// The inline original line number column left of the modified editor (`diffEditor.hideOriginalLineNumbers: false`).
     fn multi_diff_original_number(&self, line: Option<usize>, metrics: EditorMetrics) -> Div {
-        let column = div().w(px(metrics.line_numbers_width)).h(px(metrics.line_height)).flex_none().text_right().text_size(px(metrics.font_size)).line_height(px(metrics.line_height));
+        let column = super::line_number_column(metrics.line_numbers_width).h(px(metrics.line_height)).text_size(px(metrics.font_size)).line_height(px(metrics.line_height));
         div().flex().child(column.bg(self.color("editor.background")).text_color(self.color("editorLineNumber.foreground")).children(line.map(|line| (line + 1).to_string())))
     }
 
@@ -1540,7 +1532,7 @@ impl Workbench {
             .text_color(self.color("editor.foreground"))
             .bg(self.color("editor.background"))
             .when(change.is_some(), |row| row.children(self.margin_background(side, content_left)))
-            .child(div().w(px(number_width)).flex_none().text_right().text_color(self.color("editorLineNumber.foreground")).when(original_number, |lane| lane.child(line_number.to_string())))
+            .child(super::line_number_column(number_width).text_color(self.color("editorLineNumber.foreground")).when(original_number, |lane| lane.child(line_number.to_string())))
             .child(div().w(px(metrics.glyph_margin_width() + metrics.line_numbers_width)).flex_none())
             .child(div().w(px(decorations_width)).flex_none().when(change.is_some() && self.diff_render_indicators(), |lane| lane.child(self.diff_sign(side, metrics))))
             .child(content)
@@ -1715,6 +1707,13 @@ impl Workbench {
             .detach();
         }
     }
+}
+
+/// multiDiffEditorWithFileListWidget.ts 1.148.0: the diffs keep their minimum width only while the list keeps its own,
+/// so in a narrow editor the diffs give up width first.
+fn clamp_file_list_width(width: f32, body_width: f32) -> f32 {
+    let diffs_minimum = MIN_DIFF_EDITOR_WIDTH.min(body_width - MIN_FILE_LIST_WIDTH).max(0.);
+    width.min(body_width - diffs_minimum).max(MIN_FILE_LIST_WIDTH)
 }
 
 /// A side's URI, none for null.

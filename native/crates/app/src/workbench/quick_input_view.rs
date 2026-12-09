@@ -433,6 +433,12 @@ impl Workbench {
     /// The `::before` layer of frostedGlass.css: the surface color at `frosted_glass_opacity` over a 12px blur of what
     /// is behind it, inside a 1px border with `radius` corners. Without glass the solid surface color.
     pub(super) fn frosted_glass(&self, surface: &str, radius: f32) -> impl IntoElement {
+        // Inside the 1px border, so the corners follow the padding box.
+        self.frosted_glass_fill(surface, radius - 1.)
+    }
+
+    /// The frosted glass filling its parent, with `radius` corners.
+    pub(super) fn frosted_glass_fill(&self, surface: &str, radius: f32) -> impl IntoElement {
         let mut color = self.color(surface);
         let glass = self.frosted_glass_enabled();
         if glass {
@@ -441,8 +447,7 @@ impl Workbench {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                // Inside the 1px border, so the corners follow the padding box.
-                let radii = gpui::Corners::all(px(radius - 1.));
+                let radii = gpui::Corners::all(px(radius));
                 match glass {
                     true => window.paint_backdrop_blur(bounds, radii, px(12.), color),
                     false => window.paint_quad(gpui::fill(bounds, color).corner_radii(radii)),

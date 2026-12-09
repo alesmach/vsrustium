@@ -132,3 +132,22 @@ impl Workbench {
         Some(div().flex_none().ml(px(5.)).mr(px(8.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter))
     }
 }
+
+/// labels.ts `alignBadgeLastCharacter`: a badge as the text before its last grapheme and that grapheme, when it can be
+/// split without breaking shaping or bidi layout: no RTL, no bidi control, no Arabic-Indic digit, and the text before
+/// is empty or ends in `, ` or a punctuation or symbol.
+pub(super) fn split_badge_last_character(badge: &str) -> Option<(String, String)> {
+    let chars: Vec<char> = badge.chars().collect();
+    if chars.is_empty() || crate::editor::mouse_selection::contains_rtl(badge) {
+        return None;
+    }
+    let bidi_or_arabic_digit = |c: &char| matches!(*c as u32, 0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0x0660..=0x0669 | 0x06F0..=0x06F9);
+    if chars.iter().any(bidi_or_arabic_digit) {
+        return None;
+    }
+    let split = chars.len() - crate::editor::graphemes::prev_char_length(&chars, chars.len());
+    let prefix: String = chars[..split].iter().collect();
+    // shortcut: `!alphanumeric && !whitespace && !control` stands for \p{P} and \p{S}, upgrade if a badge uses a mark.
+    let separable = prefix.is_empty() || prefix.ends_with(", ") || prefix.chars().last().is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control());
+    separable.then(|| (prefix, chars[split..].iter().collect()))
+}
