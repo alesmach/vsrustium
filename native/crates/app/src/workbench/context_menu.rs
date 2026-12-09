@@ -65,6 +65,9 @@ pub struct ContextMenu {
     /// A split button's dropdown: the workspace storage key that remembers the command run from it
     /// (`DropdownWithDefaultActionViewItem`'s `onWillRun`).
     pub(super) primary_action_storage_key: Option<String>,
+    /// False for a split button whose primary action is fixed (`excludePrimaryActionFromDropdown`): the key only marks
+    /// its dropdown open.
+    pub(super) remember_primary_action: bool,
     focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -144,6 +147,7 @@ impl Workbench {
             mouse_up_enabled: false,
             args,
             primary_action_storage_key: None,
+            remember_primary_action: false,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -353,7 +357,7 @@ impl Workbench {
             _ => id.clone(),
         };
         let args = menu.args.clone();
-        if let Some(key) = &menu.primary_action_storage_key {
+        if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
         }
         self.hide_context_menu(window, cx);

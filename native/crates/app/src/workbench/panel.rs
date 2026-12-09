@@ -501,16 +501,25 @@ impl Workbench {
                 workbench.panel.drop_target = None;
                 workbench.drop_view_on_location(dragged.id, part, None, cx);
             }));
+        let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
+        if self.composite_bar_auto_hidden(part) {
+            return card.child(self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx)).child(content);
+        }
         let Some(footer) = icon_bar else {
             return card.child(self.with_bar_end_drop(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx)).child(content);
         };
         let strip = self.with_bar_end_drop(self.icon_composite_strip(part, tabs, footer, cx), part, cx);
-        let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
         let title = self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx);
         match footer {
             false => card.child(strip).child(title).child(content),
             true => card.child(title).child(content).child(strip),
         }
+    }
+
+    /// auxiliaryBarPart.ts `shouldShowCompositeBar`: with `workbench.activityBar.autoHide` the secondary side bar
+    /// hides its composite bar while it has one container, at any activity bar location (1.148).
+    pub(super) fn composite_bar_auto_hidden(&self, part: Part) -> bool {
+        part == Part::AuxiliaryBar && self.setting("workbench.activityBar.autoHide") == true && self.part_tabs(part).len() <= 1
     }
 
     /// auxiliaryBarPart.ts `resolveConfiguration`: with the activity bar on top or at the bottom the secondary side bar
@@ -674,9 +683,11 @@ impl Workbench {
         let foreground = self.color("icon.foreground");
         let bar = self.composite_bar(part);
         // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
+        // paneCompositePart.css `.no-global-actions`: the separator ends the view's actions only while the part has its own.
+        let separator = !actions.is_empty();
         div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
                 // The bar's 4px gap is the separator's right margin.
-                bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
+                bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).when(separator, |bar| bar.child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground"))))
             }).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
                 let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
@@ -1037,7 +1048,7 @@ fn overflow_action_size(part: Part) -> f32 {
     }
 }
 
-fn text_width(text: &str, size: f32, window: &Window) -> f32 {
+pub(super) fn text_width(text: &str, size: f32, window: &Window) -> f32 {
     let run = TextRun { len: text.len(), font: window.text_style().font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(text.to_string().into(), px(size), &[run], None).width)
 }

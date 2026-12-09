@@ -202,6 +202,35 @@ fn a_wrapped_comment_body_grows_its_zone(cx: &mut TestAppContext) {
     assert!(heights[1] > heights[0], "{heights:?}");
 }
 
+/// commentReply.ts `layout`: the reply wraps at its editor's width, so a narrower window measures a taller reply
+/// editor and a wider one shrinks it again.
+#[gpui::test]
+fn the_reply_editor_measures_its_height_again_after_a_width_change(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-reply-width", "one\ntwo\n");
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Short", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.expand_comment_reply(1, 7, window, cx));
+    cx.run_until_parked();
+    cx.simulate_input(&"word ".repeat(120));
+    let mut heights = Vec::new();
+    for width in [1600., 700., 1600.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(1200.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        heights.push(workbench.read_with(cx, |workbench, _| workbench.comment_editor_height(&workbench.comments.forms[0])));
+    }
+    assert!(heights[1] > heights[0] && heights[2] == heights[0], "{heights:?}");
+}
+
 /// Every thread keeps its own reply form (commentReply.ts, one per `CommentThreadWidget`): opening a second one leaves
 /// the first open with its text, and each form's action sends its own text.
 #[gpui::test]
