@@ -29,10 +29,13 @@ impl Workbench {
     /// externalTerminal.contribution.ts `openNativeConsole`: with several workspace folders the picked one (None when
     /// the pick is dismissed), else the last active workspace root, else the active file's folder, else no cwd, which
     /// `open` turns into the home directory.
+    /// A folder of another scheme is not a cwd (`root?.scheme === Schemas.file`): the active file's folder or no cwd.
     fn native_console_cwd(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Option<Option<PathBuf>>> {
+        let active = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
+        let active_folder = active.as_ref().and_then(|file| file.parent().map(Path::to_path_buf));
         if let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() {
             let items = workspace.folders.iter().enumerate().map(|(index, folder)| {
-                Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(&folder.path, Some(&workspace))), pickable: true, ..Item::default() })
+                Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(folder.fs_path(), Some(&workspace))), pickable: true, ..Item::default() })
             });
             let mut input = QuickInput::new(0, Kind::QuickPick);
             input.placeholder = Some("Select workspace folder".into());
@@ -40,15 +43,14 @@ impl Workbench {
             let picked = self.choose(input, window, cx);
             return cx.background_executor().spawn(async move {
                 let Ok(Ok(Value::Number(index))) = picked.await else { return None };
-                Some(Some(workspace.folders[index.as_u64()? as usize].path.clone()))
+                Some(workspace.folders[index.as_u64()? as usize].local_path().map(Path::to_path_buf).or(active_folder))
             });
         }
-        let active = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
         let root = self.workspace().and_then(|workspace| {
-            let containing = active.as_ref().and_then(|file| workspace.folders.iter().find(|folder| file.starts_with(&folder.path)));
-            containing.or(workspace.folders.first()).map(|folder| folder.path.clone())
+            let containing = active.as_ref().and_then(|file| workspace.folders.iter().find(|folder| file.starts_with(folder.fs_path())));
+            containing.or(workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf)
         });
-        Task::ready(Some(root.or_else(|| active.and_then(|file| file.parent().map(Path::to_path_buf)))))
+        Task::ready(Some(root.or(active_folder)))
     }
 
     /// externalTerminal.contribution.ts `openInTerminal` and `openInIntegratedTerminal`: a terminal in each distinct
@@ -129,7 +131,7 @@ mod tests {
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&two).unwrap();
         let mut workspace = config::workspace::Workspace::folder(one);
-        workspace.folders.push(config::workspace::WorkspaceFolder { path: two.clone(), name: "two".into() });
+        workspace.folders.push(config::workspace::WorkspaceFolder::file(two.clone(), "two".into()));
         let (sender, _messages) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx)

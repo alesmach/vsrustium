@@ -38,12 +38,12 @@ impl Workbench {
     pub(super) fn last_active_workspace_root(&self) -> Option<String> {
         let workspace = self.workspace()?;
         let file = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
-        let folder = file.and_then(|file| workspace.folders.iter().filter(|folder| file.starts_with(&folder.path)).max_by_key(|folder| folder.path.as_os_str().len()));
-        Some(folder.or(workspace.folders.first())?.path.to_string_lossy().into_owned())
+        let folder = file.and_then(|file| workspace.folders.iter().filter(|folder| file.starts_with(folder.fs_path())).max_by_key(|folder| folder.fs_path().as_os_str().len()));
+        Some(folder.or(workspace.folders.first())?.fs_path().to_string_lossy().into_owned())
     }
 
     fn resolver_variable_context(&self) -> Context {
-        let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.name.clone(), folder.path.to_string_lossy().into_owned())).collect()).unwrap_or_default();
+        let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.name.clone(), folder.fs_path().to_string_lossy().into_owned())).collect()).unwrap_or_default();
         let settings = self.settings.clone();
         let config = move |folder: Option<&str>, section: &str| {
             let resource = folder.map(std::path::Path::new);
@@ -56,8 +56,8 @@ impl Workbench {
         let file = editor.filter(|editor| matches!(editor.document().scheme.as_str(), "file" | "vscode-userdata")).map(|editor| editor.document().path.clone());
         let workspace_folder_for_file = file.as_ref().and_then(|file| {
             let workspace = self.workspace()?;
-            let folder = workspace.folders.iter().filter(|folder| file.starts_with(&folder.path)).max_by_key(|folder| folder.path.as_os_str().len())?;
-            Some(folder.path.to_string_lossy().into_owned())
+            let folder = workspace.folders.iter().filter(|folder| file.starts_with(folder.fs_path())).max_by_key(|folder| folder.fs_path().as_os_str().len())?;
+            Some(folder.fs_path().to_string_lossy().into_owned())
         });
         let selection = editor.map(|editor| (editor, editor.selection()));
         Context {

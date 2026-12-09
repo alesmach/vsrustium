@@ -740,10 +740,9 @@ impl Workbench {
             Err(error) => return eprintln!("[File Watcher] {error}"),
         };
         watcher.on_error(self.watch_errors.clone());
-        let folders: Vec<PathBuf> = self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
-        for folder in folders {
-            let excludes = self.settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(&folder), ..Overrides::default() });
-            let excludes: Vec<String> = excludes.as_ref().and_then(Value::as_object).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
+        let folders = self.workspace().map(|workspace| workspace.folders.as_slice()).unwrap_or_default();
+        let watched = crate::extension_host_start::workspace_watches(folders, &self.settings.lock().unwrap());
+        for (folder, excludes) in watched {
             self.text_files.next_watch += 1;
             if let Err(error) = watcher.watch(self.text_files.next_watch, &folder, true, &excludes) {
                 eprintln!("[File Watcher] {}: {error}", folder.display());
@@ -761,12 +760,13 @@ impl Workbench {
         .detach();
     }
 
-    /// editorService.ts `handleVisibleEditorsChange`: the visible file outside the folders is watched alone.
+    /// editorService.ts `handleVisibleEditorsChange`: the visible file outside the folders is watched alone. A file is
+    /// inside a folder by URI, so a folder of another scheme, which no disk watcher covers, holds none.
     fn watch_visible_file(&mut self) {
         if self.text_files.watcher.is_none() {
             return;
         }
-        let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| path.starts_with(&folder.path)));
+        let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).any(|folder| path.starts_with(folder)));
         // A search editor's resource is its backing file (`SearchEditorInput.resource`).
         let visible = self.editors.active().and_then(|editor| match editor.document().scheme.as_str() {
             super::search_editor_view::SEARCH_EDITOR_SCHEME => self.search_editors.get(&editor.document().path).and_then(|search_editor| search_editor.backing_file.clone()),
@@ -800,7 +800,7 @@ impl Workbench {
         // explorerService.ts `onDidChangeFiles`: the tree reads the disk as it draws, so a file added to or deleted
         // from a folder it shows draws it again.
         if let Some(tree) = self.folder.as_ref() {
-            let shown = |folder: &Path| tree.is_expanded(folder) || tree.workspace.folders.iter().any(|root| root.path == folder);
+            let shown = |folder: &Path| tree.is_expanded(folder) || tree.workspace.folders.iter().any(|root| root.fs_path() == folder);
             if changes.iter().any(|change| change.kind != ChangeType::Updated && change.path.parent().is_some_and(shown)) {
                 cx.notify();
             }

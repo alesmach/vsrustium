@@ -714,7 +714,7 @@ impl Workbench {
         };
         let exclude = match (view.excluded_files, self.workspace()) {
             (false, _) => FilesExclude::ByRoot(Vec::new()),
-            (true, Some(workspace)) => FilesExclude::ByRoot(workspace.folders.iter().map(|folder| (folder.path.to_string_lossy().into_owned(), files_exclude(Some(&folder.path)))).collect()),
+            (true, Some(workspace)) => FilesExclude::ByRoot(workspace.folders.iter().map(|folder| (folder.fs_path().to_string_lossy().into_owned(), files_exclude(Some(folder.fs_path())))).collect()),
             (true, None) => FilesExclude::Global(files_exclude(None)),
         };
         FilterOptions::new(&view.text, exclude, view.show_warnings, view.show_errors, view.show_infos)

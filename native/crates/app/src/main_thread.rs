@@ -140,7 +140,7 @@ impl MainThread for WorkbenchMainThread {
             }
             if (message.proxy, message.method) == ("workbench", "setWorkspaceFolders") {
                 if let Some(workspace) = session.workspace.as_mut() {
-                    workspace.set_folders(message.args.iter().filter_map(Value::as_str).map(std::path::PathBuf::from).collect());
+                    workspace.set_folders(message.args.iter().filter_map(exthost::session::folder_of_data).collect());
                 }
                 continue;
             }

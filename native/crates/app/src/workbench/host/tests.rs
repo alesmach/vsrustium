@@ -185,7 +185,7 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let opened: Vec<(Option<PathBuf>, Option<String>)> = cx.update(|cx| {
         let workbenches = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok());
-        workbenches.map(|workbench| workbench.read(cx)).map(|workbench| (workbench.workspace().map(|workspace| workspace.folders[0].path.clone()), workbench.editors.active().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()))).collect()
+        workbenches.map(|workbench| workbench.read(cx)).map(|workbench| (workbench.workspace().map(|workspace| workspace.folders[0].fs_path().to_path_buf()), workbench.editors.active().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()))).collect()
     });
     assert_eq!(opened, [(None, None), (Some(dir.join("project")), Some("top.txt".into())), (Some(dir.join("project/sub")), Some("deep.txt".into()))]);
     std::fs::remove_dir_all(dir).unwrap();

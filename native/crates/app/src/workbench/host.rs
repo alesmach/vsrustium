@@ -338,7 +338,7 @@ fn find_window_on_file(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>>
     let mut folder_window: Option<(WindowHandle<Workbench>, usize)> = None;
     for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
         let Some(workspace) = handle.read(cx).ok().and_then(|workbench| workbench.workspace()) else { continue };
-        let depth = workspace.folders.iter().filter(|folder| holds_file(&folder.path)).map(|folder| folder.path.as_os_str().len()).max();
+        let depth = workspace.folders.iter().filter(|folder| holds_file(folder.fs_path())).map(|folder| folder.fs_path().as_os_str().len()).max();
         match (&workspace.file, depth) {
             (_, None) => {}
             (Some(_), Some(_)) => return Some(handle),
@@ -372,7 +372,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         None => {}
     }
     cx.defer(move |cx| {
-        let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].path.clone()));
+        let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].fs_path().to_path_buf()));
         let existing = location.and_then(|location| window_on(&location, None, cx));
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {

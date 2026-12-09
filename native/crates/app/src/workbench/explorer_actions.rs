@@ -103,7 +103,7 @@ impl Workbench {
             && tree.shows_roots()
             && expand_single_folder
         {
-            let folder = folder.path.clone();
+            let folder = folder.fs_path().to_path_buf();
             tree.set_expanded(&folder, true);
         }
         self.explorer.scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
@@ -280,7 +280,7 @@ impl Workbench {
     /// workspace folder.
     fn reveal_in_os(&mut self, mut resources: Vec<PathBuf>, cx: &mut Context<Self>) -> Outcome {
         if resources.is_empty() {
-            resources.extend(self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone()));
+            resources.extend(self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf));
         }
         for path in resources {
             cx.reveal_path(&path);
@@ -323,7 +323,7 @@ impl Workbench {
         }
         // Without a focused row the keys describe the last workspace folder, a root.
         // A workspace without folders has no root to describe.
-        let Some(stat) = tree.focused.clone().or_else(|| tree.workspace.folders.last().map(|folder| folder.path.clone())) else { return };
+        let Some(stat) = tree.focused.clone().or_else(|| tree.workspace.folders.last().map(|folder| folder.fs_path().to_path_buf())) else { return };
         let is_root = tree.focused.is_none() || tree.is_root(&stat);
         context.insert("explorerResourceIsRoot".into(), json!(is_root));
         context.insert("explorerResourceIsFolder".into(), json!(is_root || stat.is_dir()));
@@ -347,7 +347,7 @@ impl Workbench {
         }
         if focused {
             // explorerView.ts `onContextMenu`: the space below the rows stands for the only root.
-            let root = (tree.workspace.folders.len() == 1).then(|| tree.workspace.folders[0].path.as_path());
+            let root = (tree.workspace.folders.len() == 1).then(|| tree.workspace.folders[0].fs_path());
             self.explorer_resource_context(tree.focused.as_deref().or(root), context);
         }
     }
@@ -385,7 +385,7 @@ impl Workbench {
                 let current = tree.navigation_at(stat).map(|navigation| navigation.current().clone());
                 (uri(current.as_deref().unwrap_or(stat)), tree.selected.iter().map(|path| uri(path)).collect())
             }
-            None if tree.workspace.folders.len() == 1 => (uri(&tree.workspace.folders[0].path), Vec::new()),
+            None if tree.workspace.folders.len() == 1 => (uri(tree.workspace.folders[0].fs_path()), Vec::new()),
             None => (json!({}), Vec::new()),
         };
         window.focus(&self.explorer.focus.clone(), cx);
@@ -474,7 +474,7 @@ impl Workbench {
             return true;
         }
         let Some(root) = self.workspace().and_then(|workspace| workspace.folder_of(path)) else { return false };
-        path.ancestors().skip(1).take_while(|folder| *folder != root.path).any(|folder| excluded(folder, None))
+        path.ancestors().skip(1).take_while(|folder| *folder != root.fs_path()).any(|folder| excluded(folder, None))
     }
 
     /// listService.ts `workbench.list.multiSelectModifier`, `workbench.list.openMode` and `workbench.tree.expandMode`.
@@ -502,8 +502,8 @@ impl Workbench {
         };
         let parent = match tree.context(false, false).first() {
             Some(stat) => tree.folder_for(stat),
-            None => match tree.workspace.folders.first() {
-                Some(folder) => folder.path.clone(),
+            None => match tree.workspace.folders.first().and_then(|folder| folder.local_path()) {
+                Some(folder) => folder.to_path_buf(),
                 None => return Outcome::done(),
             },
         };
@@ -764,7 +764,7 @@ impl Workbench {
         if self.explorer.edit.is_some() {
             return Outcome::done();
         }
-        let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().map(|folder| folder.path.clone())) else { return Outcome::done() };
+        let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf)) else { return Outcome::done() };
         let resources = crate::clipboard::distinct_parents(crate::clipboard::read_resources());
         // explorerView.ts's paste listener: Cmd+V also pastes the files another app copied (`clipboardData.files`).
         let native = match resources.is_empty() {
@@ -1076,7 +1076,7 @@ impl Workbench {
         if !accepted {
             return;
         }
-        let root_name = |root: &Path| tree.workspace.folders.iter().find(|folder| folder.path == root).map_or_else(|| file_name(root), |folder| folder.name.clone());
+        let root_name = |root: &Path| tree.workspace.folders.iter().find(|folder| folder.fs_path() == root).map_or_else(|| file_name(root), |folder| folder.name.clone());
         let target_name = target.as_deref().map(file_name).unwrap_or_default();
         let (message, detail) = match distinct.as_slice() {
             [_, _, ..] if sources.is_empty() => ("Are you sure you want to change the order of multiple root folders in your workspace?".to_string(), None),
@@ -1176,11 +1176,12 @@ impl Workbench {
         let mut kept = Vec::new();
         let mut moved = Vec::new();
         for (index, folder) in folders.into_iter().enumerate() {
-            if root_drop.target.as_ref() == Some(&folder.path) {
+            if root_drop.target.as_deref() == Some(folder.fs_path()) {
                 target_index = Some(index);
             }
-            let data = (folder.path.clone(), Some(folder.name));
-            match roots.contains(&folder.path) {
+            let is_moved = roots.iter().any(|root| root == folder.fs_path());
+            let data = (folder.fs_path().to_path_buf(), Some(folder.name));
+            match is_moved {
                 true => {
                     source_indices.push(index);
                     moved.push(data);
@@ -1584,7 +1585,7 @@ fn valid_paste_target(folder: &Path, name: &str, is_dir: bool, naming: Increment
 
 /// Where a drop below the rows goes: `explorerService.roots`' last.
 fn last_root(tree: &crate::explorer::FileTree) -> Option<PathBuf> {
-    tree.workspace.folders.last().map(|folder| folder.path.clone())
+    tree.workspace.folders.last().map(|folder| folder.fs_path().to_path_buf())
 }
 
 fn file_name(path: &Path) -> String {

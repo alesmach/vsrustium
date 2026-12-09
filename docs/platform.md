@@ -41,7 +41,7 @@ Why each OS uses the API it uses is in `port/notes.md`, "Milestone 23: Linux bui
 A behavior that depends on the OS but calls nothing of it is not `cfg` code. It takes the OS as a parameter, so one test run on one machine checks every branch.
 
 - `app/src/keybindings.rs::Os` is upstream's `OperatingSystem`, and `app/src/keybindings.rs::OS` the build's value. Labels, accelerators, the default table (`app/src/keybindings.rs::default_table`) and the `isMac`, `isWindows`, `isLinux` context keys (`app/src/contextkey.rs::constant_in`) take an `Os`.
-- `app/src/uri.rs::fs_path_on` takes `windows: bool`; `app/src/uri.rs::fs_path` passes the build's.
+- `config/src/uri.rs::fs_path_on` takes `windows: bool`; `config/src/uri.rs::fs_path` passes the build's.
 - The pure half of an OS file moves up into the portable module under `#[cfg(any(target_os = "windows", test))]`: `app/src/dialog.rs::windows_mnemonic`, `app/src/dialog.rs::task_dialog_answer`, and the whole of `exthost/src/request/proxy_rules.rs`. It is built on Windows and in every test build, so the macOS test run covers it and no release build of another OS carries it.
 
 **Invariant:** `cfg(target_os)` and `cfg!(...)` are for code that cannot compile or cannot run on the other OS. A rule about labels, paths, button order or key names reads `Os`. A rule behind `cfg` is tested only on its own OS, and Windows tests do not run on a push.

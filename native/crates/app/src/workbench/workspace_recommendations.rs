@@ -35,23 +35,26 @@ impl Workbench {
             let Some(workspace) = workspace else { return Outcome::done() };
             match (&workspace.file, workspace.folders.first()) {
                 (Some(file), _) => workbench.open_workspace_file_recommendations(file.clone(), window, cx),
-                (None, Some(folder)) => workbench.open_extensions_file(&folder.path, window, cx),
+                (None, Some(folder)) => folder.local_path().map_or_else(Outcome::done, |folder| workbench.open_extensions_file(folder, window, cx)),
                 (None, None) => Outcome::done(),
             }
         });
         self.commands.register("workbench.extensions.action.configureWorkspaceFolderRecommendedExtensions", |workbench, _, window, cx| {
             let workspace = workbench.settings.lock().unwrap().workspace.clone();
             let Some(workspace) = workspace else { return Outcome::done() };
-            match workspace.folders.as_slice() {
+            // workspaceExtensionsConfig.ts reads and writes a folder's extensions.json through the file service: a
+            // folder of another scheme has no provider here, so it is left out.
+            let folders: Vec<_> = workspace.folders.iter().filter_map(|folder| Some((folder, folder.local_path()?))).collect();
+            match folders.as_slice() {
                 [] => Outcome::done(),
-                [folder] => workbench.open_extensions_file(&folder.path, window, cx),
+                [(_, folder)] => workbench.open_extensions_file(folder, window, cx),
                 // `PICK_WORKSPACE_FOLDER_COMMAND_ID`.
                 folders => {
                     let items = folders
                         .iter()
                         .enumerate()
-                        .map(|(handle, folder)| {
-                            let parent = folder.path.parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
+                        .map(|(handle, (folder, _))| {
+                            let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                             let description = (parent != folder.name).then_some(parent);
                             Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, pickable: true, ..Item::default() })
                         })
@@ -60,7 +63,7 @@ impl Workbench {
                     input.placeholder = Some("Select workspace folder".into());
                     input.match_on_description = true;
                     input.set_items(items);
-                    let id = workbench.quick_inputs.add(input, Owner::ExtensionsFolder(folders.iter().map(|folder| folder.path.clone()).collect()));
+                    let id = workbench.quick_inputs.add(input, Owner::ExtensionsFolder(folders.iter().map(|(_, folder)| folder.to_path_buf()).collect()));
                     workbench.show_quick_input(id, window, cx);
                     workbench.flush_quick_input_events(window, cx);
                     Outcome::done()
@@ -213,19 +216,24 @@ impl Workbench {
         let Some(workspace) = self.settings.lock().unwrap().workspace.clone() else { return };
         let recommends = |config: &recommendations::ExtensionsConfig| config.recommendations.iter().flatten().any(|recommended| recommended.eq_ignore_ascii_case(&id));
         let workspace_recommended = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).is_some_and(|config| recommends(&config));
-        let recommended_folders: Vec<_> = workspace.folders.iter().filter(|folder| recommends(&recommendations::read_folder_config(&folder.path))).collect();
+        // A folder of another scheme has its extensions.json behind its file system provider: left out.
+        let local_folders: Vec<_> = workspace.folders.iter().filter_map(|folder| Some((folder, folder.local_path()?))).collect();
+        let recommended_folders: Vec<_> = local_folders.iter().copied().filter(|(_, path)| recommends(&recommendations::read_folder_config(path))).collect();
         let add = !workspace_recommended && recommended_folders.is_empty();
         let (folders, workspace_file, placeholder) = match add {
-            true => (workspace.folders.iter().collect(), workspace.file.clone(), "Add extension recommendation to"),
+            true => (local_folders, workspace.file.clone(), "Add extension recommendation to"),
             false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), "Remove extension recommendation from"),
         };
-        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|folder| (folder_extensions_file(&folder.path), &[][..])).collect();
+        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|(_, path)| (folder_extensions_file(path), &[][..])).collect();
         targets.extend(workspace_file.map(|file| (file, &["extensions"][..])));
+        if targets.is_empty() {
+            return;
+        }
         if targets.len() == 1 {
             let (file, prefix) = &targets[0];
             return self.notify_recommendation_write(write_recommendation(file, prefix, &id, add), cx);
         }
-        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, folder)| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some("Workspace Folder".into()), ..Item::default() })).collect();
+        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some("Workspace Folder".into()), ..Item::default() })).collect();
         if targets.len() > folders.len() {
             items.push(Entry::Separator(None));
             items.push(Entry::Item(Item { handle: folders.len() as i64, label: "Workspace".into(), ..Item::default() }));

@@ -1022,11 +1022,11 @@ impl Workbench {
     }
 
     /// `getExtensionsConfigs`: the workspace file's first, then each folder's.
-    fn extensions_configs(&self) -> Vec<recommendations::ExtensionsConfig> {
+    pub(super) fn extensions_configs(&self) -> Vec<recommendations::ExtensionsConfig> {
         let settings = self.settings.lock().unwrap();
         let Some(workspace) = &settings.workspace else { return Vec::new() };
         let mut configs: Vec<_> = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).into_iter().collect();
-        configs.extend(workspace.folders.iter().map(|folder| recommendations::read_folder_config(&folder.path)));
+        configs.extend(workspace.folders.iter().filter_map(|folder| folder.local_path()).map(recommendations::read_folder_config));
         configs
     }
 

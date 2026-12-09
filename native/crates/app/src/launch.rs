@@ -132,7 +132,7 @@ fn main_diagnostics(cx: &mut App) -> crate::diagnostics::MainDiagnostics {
     let mut windows = Vec::new();
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<crate::workbench::Workbench>()) {
         let _ = handle.update(cx, |workbench, _, _| {
-            let folders = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()).unwrap_or_default();
+            let folders = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
             windows.push(crate::diagnostics::WindowDiagnostics { id: handle.window_id().as_u64(), pid: main_pid, title: workbench.window_title(), folders });
         });
     }

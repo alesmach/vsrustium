@@ -72,3 +72,15 @@ fn an_extension_development_window_does_not_change_the_association() {
     fixture.resolve(Some("Work"), true);
     assert!(fixture.resolve(None, false).current.is_default);
 }
+
+/// userDataProfileManagement.ts associates a folder by `toWorkspaceIdentifier(workspace).uri.toString()`: a
+/// `vscode-vfs` folder and a local folder at the same path are two workspaces.
+#[test]
+fn a_folder_of_another_scheme_is_associated_by_its_uri() {
+    use config::workspace::WorkspaceFolder;
+    let path = std::env::temp_dir().join("vsrustium-profile-vfs");
+    let vfs = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&path.to_string_lossy()).path, "", "").unwrap();
+    let id = |folder: WorkspaceFolder| workspace_id(&Workspace { file: None, folders: vec![folder], transient: false });
+    assert_eq!(id(WorkspaceFolder::new(vfs.clone(), "vfs".into())), WorkspaceId::Uri(vfs.to_string(false)));
+    assert_eq!(id(WorkspaceFolder::file(path.clone(), "vfs".into())), WorkspaceId::Uri(crate::editor_history::file_uri_string(&path)));
+}

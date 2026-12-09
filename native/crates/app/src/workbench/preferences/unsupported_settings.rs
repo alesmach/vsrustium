@@ -127,7 +127,7 @@ pub(super) fn settings_file_target(settings: &Settings, scheme: &str, path: &Pat
     if workspace.file.as_deref() == Some(path) {
         return Some((Target::Workspace, true));
     }
-    let in_folder = workspace.folders.iter().any(|folder| FOLDER_CONFIG_DIRS.iter().any(|dir| folder.path.join(dir).join("settings.json") == path));
+    let in_folder = workspace.folders.iter().any(|folder| FOLDER_CONFIG_DIRS.iter().any(|dir| folder.fs_path().join(dir).join("settings.json") == path));
     match (in_folder, workspace.file.is_some()) {
         (false, _) => None,
         (true, true) => Some((Target::WorkspaceFolder, false)),

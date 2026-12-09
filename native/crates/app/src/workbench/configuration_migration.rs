@@ -61,7 +61,7 @@ fn targets(settings: &Settings) -> Vec<(Target, Option<std::path::PathBuf>)> {
     let Some(workspace) = &settings.workspace else { return targets };
     targets.push((Target::Workspace, None));
     if workspace.file.is_some() {
-        targets.extend(workspace.folders.iter().map(|folder| (Target::WorkspaceFolder, Some(folder.path.clone()))));
+        targets.extend(workspace.folders.iter().map(|folder| (Target::WorkspaceFolder, Some(folder.fs_path().to_path_buf()))));
     }
     targets
 }

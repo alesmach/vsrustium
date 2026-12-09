@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use config::configuration::Overrides;
 use config::service::Settings;
+use config::workspace::WorkspaceFolder;
 use search::ripgrep::Cancellation;
 use serde_json::{Value, json};
 
@@ -24,7 +25,7 @@ pub enum Outgoing {
 }
 
 pub struct MainThreadWorkspace {
-    folders: Vec<PathBuf>,
+    folders: Vec<WorkspaceFolder>,
     settings: Arc<Mutex<Settings>>,
     rg: PathBuf,
     /// Running searches by the request that started them.
@@ -34,23 +35,25 @@ pub struct MainThreadWorkspace {
 }
 
 impl MainThreadWorkspace {
-    pub fn new(folders: Vec<PathBuf>, settings: Arc<Mutex<Settings>>, app_root: &Path, waker: Waker) -> Self {
+    pub fn new(folders: Vec<WorkspaceFolder>, settings: Arc<Mutex<Settings>>, app_root: &Path, waker: Waker) -> Self {
         let (sender, receiver) = channel();
         let sender = WakingSender::new(sender, waker);
         MainThreadWorkspace { folders, settings, rg: search::ripgrep::rg_path(app_root), searches: HashMap::new(), sender, receiver }
     }
 
-    pub fn set_folders(&mut self, folders: Vec<PathBuf>) {
+    pub fn set_folders(&mut self, folders: Vec<WorkspaceFolder>) {
         self.folders = folders;
     }
 
-    pub fn folders(&self) -> &[PathBuf] {
-        &self.folders
+    /// The folders on disk, the ones ripgrep and `workspaceContains` look in: as `search_folders`, other schemes are
+    /// skipped (no extension search or file system providers serve them here).
+    pub fn file_folders(&self) -> Vec<PathBuf> {
+        self.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()
     }
 
     /// workspaceContains.ts `checkGlobFileExists`, given up after `WORKSPACE_CONTAINS_TIMEOUT` (7 s).
     pub fn glob_file_exists(&self, includes: &[String]) -> bool {
-        let query = search::query::file_query(&self.folders, &json!({ "includePattern": includes, "exists": true }), &|folder, key| self.setting(folder, key));
+        let query = search::query::file_query(&self.file_folders(), &json!({ "includePattern": includes, "exists": true }), &|folder, key| self.setting(folder, key));
         let cancellation = Arc::new(Cancellation::default());
         let timer = cancellation.clone();
         std::thread::spawn(move || {
@@ -124,7 +127,7 @@ impl MainThreadWorkspace {
     // Folders of other schemes are skipped: extension search providers are removed (ledger mainthread/MainThreadSearch).
     fn search_folders(&self, folder: &Value) -> Vec<PathBuf> {
         if folder.is_null() {
-            return self.folders.clone();
+            return self.file_folders();
         }
         match (folder["scheme"].as_str(), folder["path"].as_str()) {
             (Some("file"), Some(path)) => vec![PathBuf::from(path)],
@@ -150,4 +153,103 @@ fn reply(req: u32, cancellation: &Cancellation, result: Result<Value, String>) -
 /// trust request with true (git's openRepository registers no repository without it).
 fn is_trust_request(method: &str) -> bool {
     matches!(method, "$requestResourceTrust" | "$requestWorkspaceTrust" | "$isResourceTrusted")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::registry::Registry;
+    use config::uri::Uri;
+
+    #[test]
+    fn only_file_folders_are_searched() {
+        let root = std::env::temp_dir();
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), root.join("User"), None)));
+        // A `vscode-vfs` folder whose path also exists on this disk must not be searched here.
+        let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&root.to_string_lossy()).path, "", "").unwrap();
+        let vfs = WorkspaceFolder::new(vfs, "vfs".into());
+        let local = WorkspaceFolder::file(root.clone(), "local".into());
+        let workspace = MainThreadWorkspace::new(vec![vfs, local], settings, Path::new("/app"), crate::Inbox::default().waker());
+        assert_eq!(workspace.file_folders(), [root.clone()]);
+        assert_eq!(workspace.search_folders(&Value::Null), [root]);
+    }
+
+    /// A workspace whose ripgrep is a script that logs the folder it runs in and lists `marker.json` when the folder
+    /// has one (the crate tests have no bundled ripgrep). A `vscode-vfs` folder and a `file` folder, each
+    /// with a marker; returns the workspace, the log and the `file` folder.
+    #[cfg(unix)]
+    fn workspace_with_logging_rg(name: &str) -> (MainThreadWorkspace, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (vfs_root, local_root) = (dir.join("vfs"), dir.join("local"));
+        let app = dir.join("app");
+        let log = dir.join("rg.log");
+        for folder in [&vfs_root, &local_root] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("marker.json"), "{}").unwrap();
+        }
+        let rg = search::ripgrep::rg_path(&app);
+        std::fs::create_dir_all(rg.parent().unwrap()).unwrap();
+        std::fs::write(&rg, format!("#!/bin/sh\npwd >> '{}'\n[ -e marker.json ] && echo marker.json\nexit 0\n", log.display())).unwrap();
+        std::fs::set_permissions(&rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+        let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&vfs_root.to_string_lossy()).path, "", "").unwrap();
+        let folders = vec![WorkspaceFolder::new(vfs, "vfs".into()), WorkspaceFolder::file(local_root.clone(), "local".into())];
+        (MainThreadWorkspace::new(folders, settings, &app, crate::Inbox::default().waker()), log, local_root)
+    }
+
+    /// The folders the stand-in ran in, canonical: `pwd` resolves a symlinked temp dir (macOS `/tmp`).
+    #[cfg(unix)]
+    fn searched_folders(log: &Path) -> Vec<PathBuf> {
+        std::fs::read_to_string(log).unwrap_or_default().lines().map(|line| std::fs::canonicalize(line).unwrap()).collect()
+    }
+
+    #[cfg(unix)]
+    fn reply_of(workspace: &mut MainThreadWorkspace, req: u32) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            for outgoing in workspace.take_outgoing() {
+                if let Outgoing::Reply(Message::ReplyOk { req: replied, value: Reply::Json(value) }) = outgoing {
+                    assert_eq!(replied, req);
+                    return value;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "no reply to the search");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// `$startFileSearch` with no folder named runs ripgrep in the `file` folders only.
+    #[cfg(unix)]
+    #[test]
+    fn start_file_search_runs_in_file_folders_only() {
+        let (mut workspace, log, local) = workspace_with_logging_rg("mtw-file-search");
+        workspace.start(1, "$startFileSearch", &[Arg::Json(Value::Null), Arg::Json(json!({ "filePattern": "marker" }))]);
+        let found = reply_of(&mut workspace, 1);
+        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
+        assert_eq!(found, json!([file_uri(&local.join("marker.json"))]));
+        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+    }
+
+    /// `$startTextSearch` with no folder named runs ripgrep in the `file` folders only.
+    #[cfg(unix)]
+    #[test]
+    fn start_text_search_runs_in_file_folders_only() {
+        let (mut workspace, log, local) = workspace_with_logging_rg("mtw-text-search");
+        workspace.start(1, "$startTextSearch", &[Arg::Json(json!({ "pattern": "{}" })), Arg::Json(Value::Null), Arg::Json(json!({})), Arg::Json(json!(7))]);
+        reply_of(&mut workspace, 1);
+        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
+        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+    }
+
+    /// workspaceContains.ts `checkGlobFileExists` runs ripgrep in the `file` folders only.
+    #[cfg(unix)]
+    #[test]
+    fn glob_file_exists_runs_in_file_folders_only() {
+        let (workspace, log, local) = workspace_with_logging_rg("mtw-glob-exists");
+        assert!(workspace.glob_file_exists(&["**/marker.json".to_string()]));
+        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
+        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+    }
 }

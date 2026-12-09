@@ -178,7 +178,7 @@ impl WorkspaceTrust {
 
 /// `getWorkspaceUris`: the folders, then the workspace file.
 fn workspace_uris(workspace: Option<&Workspace>) -> Vec<PathBuf> {
-    let mut uris: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
+    let mut uris: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf())).collect();
     uris.extend(workspace.and_then(|workspace| workspace.file.clone()));
     uris
 }
@@ -191,7 +191,7 @@ pub fn disabled_when_untrusted(extension: &ScannedExtension, workspace: Option<&
     if extension.description["isUnderDevelopment"] == true {
         return false;
     }
-    if workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| extension.location.starts_with(&folder.path))) {
+    if workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| extension.location.starts_with(folder.fs_path()))) {
         return true;
     }
     let manifest = &extension.description;

@@ -112,11 +112,12 @@ impl Workbench {
                     Some(folder) => self.push_picker_files(&mut rows, folder.clone(), 0, &picker.expanded),
                     None => {
                         for folder in self.workspace().map(|workspace| workspace.folders.as_slice()).unwrap_or_default() {
-                            let key = folder.path.to_string_lossy().into_owned();
+                            let key = folder.fs_path().to_string_lossy().into_owned();
                             let expanded = picker.expanded.contains(&key);
-                            rows.push(Row { key, depth: 0, expanded: Some(expanded), target: Target::Folder(folder.path.clone(), true) });
-                            if expanded {
-                                self.push_picker_files(&mut rows, folder.path.clone(), 1, &picker.expanded);
+                            rows.push(Row { key, depth: 0, expanded: Some(expanded), target: Target::Folder(folder.fs_path().to_path_buf(), true) });
+                            // A folder of another scheme is read by its file system provider, not from the disk.
+                            if let Some(local) = folder.local_path().filter(|_| expanded) {
+                                self.push_picker_files(&mut rows, local.to_path_buf(), 1, &picker.expanded);
                             }
                         }
                     }

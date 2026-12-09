@@ -342,7 +342,7 @@ impl Workbench {
     /// `WorkspaceTrustedUrisTable`: the trusted `file` folders, each with Edit Path, Open File Picker and Delete Path
     /// on hover or selection, and Add Folder below.
     fn trusted_folders(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let workspace_uris: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).chain(workspace.file.clone()).collect()).unwrap_or_default();
+        let workspace_uris: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).chain(workspace.file.clone()).collect()).unwrap_or_default();
         let entries = trusted_entries(self.workspace_trust.trusted_paths().collect(), &workspace_uris);
         let description = match entries.is_empty() {
             true => "You haven't trusted any folders or workspace files yet.",
@@ -444,7 +444,7 @@ impl Workbench {
 
     /// Add Folder: "Select Folders to Trust", trusted together (`setUrisTrust`), the topmost row selected.
     fn add_trusted_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let default_path = self.workspace().and_then(|workspace| workspace.folders.first()).map_or_else(|| PathBuf::from("/"), |folder| folder.path.clone());
+        let default_path = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
         let dialog = FileDialog { title: Some("Select Folders to Trust".into()), button_label: Some("Trust Folders".into()), default_path: Some(default_path), folders: true, multiple: true, ..FileDialog::default() };
         let picked = self.show_open_dialog(dialog, cx);
         cx.spawn_in(window, async move |workbench, cx| {
