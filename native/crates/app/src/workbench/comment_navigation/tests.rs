@@ -72,6 +72,46 @@ fn dismissing_a_reply_collapses_its_thread(cx: &mut gpui::TestAppContext) {
     assert_eq!(zones(cx), 1);
 }
 
+/// commentsEditorContribution.ts: Cmd+Esc in the editor runs `workbench.action.collapseVisibleComments`, which
+/// collapses the shown threads on the visible lines, discarding a reply's text after the confirmation, and leaves
+/// a thread below the viewport expanded.
+#[gpui::test]
+fn cmd_escape_collapses_the_visible_threads(cx: &mut gpui::TestAppContext) {
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-collapse-visible", &text);
+    workbench.update_in(cx, |workbench, _, _| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.skip_dialogs = true;
+    });
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let comment = json!([{ "uniqueIdInThread": 1, "body": "One", "userName": "Ann" }]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let request = |workbench: &mut Workbench, method: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.handle_comments_request(method, &args, window, cx));
+        request(workbench, "$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], window, cx);
+        for (handle, line) in [(7, 2), (8, 290)] {
+            let range = json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 4 });
+            request(workbench, "$createCommentThread", vec![json!(1), json!(handle), json!("t"), resource.clone(), range, comment.clone(), json!({ "value": "test.ext" }), json!(false)], window, cx);
+        }
+        drop(workbench.execute_command("workbench.action.expandAllComments", Vec::new(), window, cx));
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("draft");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("cmd-escape");
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let states: Vec<u64> = workbench.comments.controllers[0].threads.iter().map(|thread| thread.collapse_state).collect();
+        assert_eq!(states, vec![COLLAPSED, EXPANDED]);
+        assert!(workbench.comments.forms.is_empty(), "the reply's text is discarded");
+    });
+}
+
 /// A new empty template shows through `shouldReveal`; after the host's Expanded echo, Dismiss Comment changes nothing:
 /// the zone and the focused reply stay, as in the reference. Collapse All closes it.
 #[gpui::test]
