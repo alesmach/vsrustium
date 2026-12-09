@@ -584,7 +584,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.file_icons = file_icons;
                 workbench.product_icons = product_icons::settings_product_icons(&extensions, &settings.lock().unwrap());
                 workbench.color_themes = color_themes;
-                workbench.set_tree_views(&extensions);
+                workbench.set_tree_views(&extensions, cx);
                 extension_point_messages::report(&extensions);
                 workbench.host.set_running_extensions(&extensions);
                 workbench.extensions = extensions.clone();

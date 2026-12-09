@@ -57,6 +57,9 @@ pub(super) struct TreeViews {
     drag_operations: HashMap<&'static str, String>,
     /// `DataTransferFileCache`'s request ids.
     drop_requests: u64,
+    /// The containers' open commands and the views' focus commands registered here, by command id: viewsService.ts
+    /// `viewContainerDisposables` and `viewDisposable`, disposed when their container or view goes.
+    pub command_registrations: HashMap<String, crate::commands::Registration>,
 }
 
 /// treeView.ts `CustomTreeViewDragAndDrop.onDragStart`: the items a drag on a view's row carries.
@@ -235,13 +238,19 @@ pub(super) fn accessibility_help_content(extension: &exthost::scan::ScannedExten
 }
 
 impl Workbench {
-    pub(crate) fn set_tree_views(&mut self, extensions: &[exthost::scan::ScannedExtension]) {
+    pub(crate) fn set_tree_views(&mut self, extensions: &[exthost::scan::ScannedExtension], cx: &mut Context<Self>) {
         let mut previous: Vec<_> = self.tree_views.containers.iter().map(|container| container.id.to_owned()).collect();
         previous.extend(self.tree_views.views.iter().map(|view| format!("{}.focus", view.id)));
         self.quick_access.menu.retain(|item| !previous.contains(&item.id));
+        let containers = super::view_containers::contributed_view_containers(extensions);
+        let removed = self.removed_view_containers(&containers);
         self.tree_views.views = contributed_views(extensions);
-        self.tree_views.containers = super::view_containers::contributed_view_containers(extensions);
+        self.tree_views.containers = containers;
+        self.dispose_removed_view_commands();
         self.register_view_container_commands();
+        for (part, active) in removed {
+            self.view_container_deregistered(part, active, cx);
+        }
     }
 
     /// The contributed views of the Explorer whose `when` holds, which it shows as panes.

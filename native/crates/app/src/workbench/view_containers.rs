@@ -100,10 +100,11 @@ impl Workbench {
         for container in &self.tree_views.containers {
             let id = container.id;
             if self.commands.get(id).is_none() {
-                self.commands.register(id, move |workbench, _, window, cx| {
+                let registration = self.commands.register(id, move |workbench, _, window, cx| {
                     workbench.open_view_container(id, window, cx);
                     Outcome::done()
                 });
+                self.tree_views.command_registrations.insert(id.to_owned(), registration);
             }
             // viewsService.ts `registerOpenViewContainerAction`, f1: "Show {0}" in the side bar, else "Toggle {0}", in
             // `Categories.View`.
@@ -117,15 +118,74 @@ impl Workbench {
             let id = view.id;
             let command = format!("{id}.focus");
             if self.commands.get(&command).is_none() {
-                self.commands.register(command.clone(), move |workbench, _, window, cx| {
+                let registration = self.commands.register(command.clone(), move |workbench, _, window, cx| {
                     workbench.open_tree_view(id, true, window, cx);
                     Outcome::done()
                 });
+                self.tree_views.command_registrations.insert(command.clone(), registration);
             }
             // viewsService.ts `registerFocusViewAction`: "Focus on {0} View", its default container's title as category.
             let category = self.tree_view_default_container(&view.container).map(|(container, _)| crate::nls::localize_in(container, &self.container_title(container)).into_owned());
             let title = crate::nls::localize_key(Some("vs/workbench/services/views/browser/viewsService#focus view"), "Focus on {0} View").replace("{0}", &view.name);
             self.quick_access.menu.push(MenuItem { id: command, title, category, description: None, when: view.when.clone(), precondition: None, source: None });
+        }
+    }
+
+    /// viewsService.ts `onDidDeregisterViewContainer` and `onViewDescriptorsRemoved`: the open command of a container
+    /// that is gone and the focus command of a view that is gone are disposed with them.
+    pub(super) fn dispose_removed_view_commands(&mut self) {
+        let mut current: Vec<String> = self.tree_views.containers.iter().map(|container| container.id.to_owned()).collect();
+        current.extend(self.tree_views.views.iter().map(|view| format!("{}.focus", view.id)));
+        let commands = &mut self.commands;
+        self.tree_views.command_registrations.retain(|id, registration| {
+            let stays = current.contains(id);
+            if !stays {
+                commands.dispose(id, *registration);
+            }
+            stays
+        });
+    }
+
+    /// viewDescriptorService.ts `onDidChangeViewContainers`' `removed`: each container of `containers`' predecessor that
+    /// is not in `containers`, with its location as it goes and whether it is its part's active container.
+    pub(super) fn removed_view_containers(&self, containers: &[ViewContainer]) -> Vec<(Part, bool)> {
+        let removed = self.tree_views.containers.iter().filter(|container| containers.iter().all(|other| other.id != container.id));
+        removed
+            .map(|container| {
+                let part = self.container_location(container.id);
+                let active = match part {
+                    Part::SideBar => self.side_bar_container() == Some(container.id),
+                    _ => self.active_container_in(part) == Some(container.id),
+                };
+                (part, active)
+            })
+            .collect()
+    }
+
+    /// paneCompositePart.ts `registry.onDidDeregister` of a container that was in `part`: without a container with an
+    /// active view left the part hides; when the removed one was active, the default container opens, else the first
+    /// one left. A hidden side bar does not open, but takes the container layout.ts `openViewContainer` falls back to
+    /// when it shows again, as the port keeps no last active id apart from the shown one. A side bar left empty takes
+    /// Extensions, as `leave_moved_side_bar_container` does, since the port has no empty side bar to show.
+    pub(super) fn view_container_deregistered(&mut self, part: Part, active: bool, cx: &mut Context<Self>) {
+        let containers: Vec<&'static str> = self.bar_items(part).into_iter().map(|(id, _)| id).collect();
+        let Some(&first) = containers.first() else {
+            if part == Part::SideBar && active {
+                self.side_bar_view = SideBarView::Extensions;
+            }
+            return match part {
+                Part::Panel => self.hide_panel(cx),
+                _ => self.set_part_hidden(part, true, cx),
+            };
+        };
+        if !active {
+            return;
+        }
+        let open = super::panel::default_view_container(part).filter(|default| containers.contains(default)).unwrap_or(first);
+        if self.is_part_visible(part) {
+            self.show_view_container(open, cx);
+        } else if part == Part::SideBar {
+            self.side_bar_view = super::view_locations::side_bar_view_of(open);
         }
     }
 
