@@ -59,6 +59,35 @@ impl Render for DraggedTab {
     }
 }
 
+/// A terminal being dragged out of the panel (terminalTabsList.ts `TerminalTabsDragAndDrop.onDragStart`, which puts the
+/// instance in `TerminalDataTransfers.Terminals`): its workbench and instance id.
+#[derive(Clone, Copy)]
+pub(super) struct DraggedTerminal {
+    workbench: gpui::EntityId,
+    pub(super) id: u32,
+}
+
+impl DraggedTerminal {
+    pub(super) fn is_from(&self, workbench: gpui::EntityId) -> bool {
+        self.workbench == workbench
+    }
+}
+
+/// A dragged terminal's image: its title (terminalTabsList.ts `getDragLabel`) drawn as a dragged tab's, made when the
+/// drag starts rather than for each row in each frame.
+#[derive(Default)]
+struct TerminalDragImage {
+    label: SharedString,
+    foreground: gpui::Rgba,
+    background: gpui::Rgba,
+}
+
+impl Render for TerminalDragImage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().h(px(32.)).px(px(10.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
+    }
+}
+
 /// The main editor part's id; auxiliary parts count up from 1 (auxiliaryEditorPart.ts `COUNTER`).
 pub(super) const MAIN_PART: u32 = 0;
 
@@ -1041,6 +1070,19 @@ impl Workbench {
         }
     }
 
+    /// A terminal tab's drag (terminalTabsList.ts `onDragStart`, terminalView.ts `DRAG_START`).
+    pub(super) fn terminal_drag(&self, element: Stateful<Div>, id: u32, cx: &Context<Self>) -> Stateful<Div> {
+        let workbench = cx.entity().downgrade();
+        element.on_drag(DraggedTerminal { workbench: cx.entity_id(), id }, move |dragged, _, _, cx| {
+            let image = workbench.read_with(&*cx, |workbench, _| TerminalDragImage {
+                label: workbench.terminal_view.instance(dragged.id).map(|instance| instance.title().into()).unwrap_or_default(),
+                foreground: workbench.foreground_or("tab.activeForeground"),
+                background: workbench.color("tab.activeBackground"),
+            });
+            cx.new(|_| image.unwrap_or_default())
+        })
+    }
+
     /// The drop area of a group (below its tabs): the half it would split into, or the whole of it.
     fn group_drop_area(&self, group: u32, body: Div, cx: &mut Context<Self>) -> Stateful<Div> {
         // editorDropTarget.ts `getDropAreaOffsetHeight`: below the tabs of a group with editors.
@@ -1074,10 +1116,17 @@ impl Workbench {
             .on_drag_move::<ExternalPaths>(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 workbench.drag_over_group(group, event.bounds, event.event.position, title_height, prefer_vertical, cx);
             }))
+            // terminal.contribution.ts registers `TerminalDataTransfers.Terminals` with the `DragAndDropContributionRegistry`.
+            .on_drag_move::<DraggedTerminal>(cx.listener(move |workbench, event: &DragMoveEvent<DraggedTerminal>, _, cx| {
+                if event.drag(cx).is_from(cx.entity_id()) {
+                    workbench.drag_over_group(group, event.bounds, event.event.position, title_height, prefer_vertical, cx);
+                }
+            }))
             .on_drop(cx.listener(move |workbench, dragged: &DraggedTab, window, cx| {
                 let Some(target) = workbench.drop_target_group(group) else { return };
                 workbench.move_dragged_tab(dragged, target, None, window, cx);
             }))
+            .on_drop(cx.listener(move |workbench, dragged: &DraggedTerminal, window, cx| workbench.drop_terminal(*dragged, group, window, cx)))
             .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
                 let Some(target) = workbench.drop_target_group(group) else { return };
                 workbench.drop_external_paths(paths.paths().to_vec(), target, window, cx);
@@ -1201,6 +1250,19 @@ impl Workbench {
         }
         window.focus(&self.editor_focus.clone(), cx);
         cx.notify();
+    }
+
+    /// editorDropTarget.ts `handleDrop` for `TerminalDataTransfers.Terminals` on `group`: the terminal's editor input
+    /// opens in the group the overlay showed (terminalService.ts `moveToEditor`), which leaves the panel's groups. The
+    /// drop picked the group, so `SameGroup` keeps a locked one from handing it on. A terminal of another window's
+    /// workbench stays there: upstream detaches it from that window, which the port does not.
+    pub(super) fn drop_terminal(&mut self, dragged: DraggedTerminal, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if !dragged.is_from(cx.entity_id()) {
+            return;
+        }
+        let Some(target) = self.drop_target_group(group) else { return };
+        self.activate_group(target);
+        self.move_terminal_to_editor(dragged.id, super::terminal_editor::EditorTarget::SameGroup, window, cx);
     }
 
     /// `moveEditor` / `doMoveEditorAcrossGroups` of a dropped tab, to `index` or after the target's active editor.

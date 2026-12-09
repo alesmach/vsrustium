@@ -70,6 +70,68 @@ fn terminal_tabs_sit_inside_the_list_with_the_title_a_space_after_the_icon(cx: &
     assert_eq!(title.origin.x - row.origin.x, px(8. + 16.));
 }
 
+/// A 1024x768 workbench with `terminals` terminals in the panel.
+fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        for _ in 0..terminals {
+            workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        }
+    });
+    cx.run_until_parked();
+    (workbench, cx)
+}
+
+/// Presses at `from`, drags to the middle of the editor area above the panel and releases there. gpui starts a drag
+/// after the pointer moves a few pixels with the button down, and the drop takes the group the drag-move handlers
+/// marked, so a drop without them moves nothing.
+fn drag_to_the_editor_area(from: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let group = point(px(500.), px(200.));
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    for step in [from + point(px(-10.), px(-10.)), from + point(px(-20.), px(-60.)), group - point(px(5.), px(5.)), group] {
+        cx.simulate_mouse_move(step, MouseButton::Left, Modifiers::none());
+    }
+    cx.simulate_mouse_up(group, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// terminalTabsList.ts `TerminalTabsDragAndDrop`: a tab row pressed, dragged over the editor group and released there
+/// moves the terminal from the panel into the group, through the row's drag and the group's drop handlers.
+#[gpui::test]
+fn dragging_a_terminal_tab_over_an_editor_group_moves_it_into_the_group(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    let (first, second) = workbench.update(cx, |workbench, _| {
+        let ids = workbench.terminal_view.group_instances();
+        (ids[0][0], ids[1][0])
+    });
+    let row = cx.debug_bounds(format!("terminal-tab-title-{first}").leak()).expect("two terminals show the tabs").center();
+    drag_to_the_editor_area(row, cx);
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.terminal_view.group_instances(), vec![vec![second]], "the dragged terminal left the panel's groups");
+        assert_eq!(workbench.active_terminal_editor(), Some(first), "and opened in the group the drop was over");
+    });
+}
+
+/// terminalView.ts: with one terminal the tabs list hides, and the view title's single tab drags the active terminal.
+#[gpui::test]
+fn dragging_the_single_terminal_tab_over_an_editor_group_moves_it_into_the_group(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    let id = workbench.update(cx, |workbench, _| workbench.terminal_view.group_instances()[0][0]);
+    assert!(cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).is_none(), "one terminal hides the tabs list");
+    let tab = cx.debug_bounds("terminal-single-tab").expect("the view title shows the single tab").center();
+    drag_to_the_editor_area(tab, cx);
+    workbench.update(cx, |workbench, _| {
+        assert!(workbench.terminal_view.group_instances().is_empty(), "the dragged terminal left the panel");
+        assert_eq!(workbench.active_terminal_editor(), Some(id), "and opened in the group the drop was over");
+    });
+}
+
 /// terminal.css bottom aligns an editor's `.xterm` with no block padding; `.fixed-dims` makes it static, at the top.
 /// padding.css gives a modernUI panel's 8px above and below, at the top either way.
 #[gpui::test]

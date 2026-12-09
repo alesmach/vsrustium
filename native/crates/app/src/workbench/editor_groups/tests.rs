@@ -337,6 +337,63 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// terminalTabsList.ts `TerminalTabsDragAndDrop` with terminal.contribution.ts's `DragAndDropContributionRegistry`
+/// entry: a terminal dragged from the panel and dropped on a group leaves the panel's groups and opens there as a
+/// terminal editor, in a new group when the overlay showed an edge.
+#[gpui::test]
+fn a_terminal_dropped_on_a_group_moves_from_the_panel_to_that_editor_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("terminal-drop", &["a.txt"], cx);
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    // The new right group is locked: the drop picked it, so the terminal still opens there.
+    run(&workbench, "workbench.action.lockEditorGroup", cx);
+    run(&workbench, "workbench.action.focusFirstEditorGroup", cx);
+    run(&workbench, "workbench.action.terminal.new", cx);
+    run(&workbench, "workbench.action.terminal.new", cx);
+    let (first, second) = workbench.read_with(cx, |workbench, _| {
+        let ids = workbench.terminal_view.group_instances();
+        assert_eq!(ids.len(), 2);
+        (ids[0][0], ids[1][0])
+    });
+    let left = workbench.read_with(cx, |workbench, _| workbench.editor_group_id());
+    let right = workbench.read_with(cx, |workbench, _| *workbench.groups_in_grid_order().last().unwrap());
+    assert_ne!(left, right);
+    let terminal_tabs = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench.groups_in_grid_order().into_iter().map(|group| workbench.editors.group_tabs(group).0.iter().filter_map(super::super::terminal_editor::terminal_editor_id).collect::<Vec<u32>>()).collect::<Vec<_>>()
+        })
+    };
+    // Another window's terminal with the same id: no new group, and this window's terminal stays in the panel.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editor_groups.drop_target = Some((left, Some(crate::editor_grid::Direction::Left)));
+        let other = gpui::AppContext::new(cx, |_| ()).entity_id();
+        workbench.drop_terminal(super::DraggedTerminal { workbench: other, id: first }, left, window, cx);
+        workbench.editor_groups.drop_target = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(terminal_tabs(&workbench, cx), vec![Vec::<u32>::new(); 2]);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.terminal_view.group_instances(), vec![vec![first], vec![second]]));
+    // The middle of the locked right group: no direction, the terminal opens there.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editor_groups.drop_target = Some((right, None));
+        workbench.drop_terminal(super::DraggedTerminal { workbench: cx.entity_id(), id: first }, right, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(terminal_tabs(&workbench, cx), vec![vec![], vec![first]]);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.terminal_view.group_instances(), vec![vec![second]], "the dropped terminal left the panel's groups");
+        assert!(workbench.terminal_view.instance(first).is_some(), "moving keeps the process");
+    });
+    // An edge of the left group: a new group beside it takes the terminal, and the panel is hidden with its last one.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editor_groups.drop_target = Some((left, Some(crate::editor_grid::Direction::Left)));
+        workbench.drop_terminal(super::DraggedTerminal { workbench: cx.entity_id(), id: second }, left, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(terminal_tabs(&workbench, cx), vec![vec![second], vec![], vec![first]]);
+    workbench.read_with(cx, |workbench, _| assert!(workbench.terminal_view.groups.is_empty()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// dnd.ts `handleWorkspaceDrop`: two folders dropped on the editor enter one untitled workspace with both.
 #[gpui::test]
 fn folders_dropped_from_outside_enter_an_untitled_workspace(cx: &mut TestAppContext) {
