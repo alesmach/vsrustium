@@ -148,6 +148,39 @@ fn symlink(link: &Path, _source: &Path, target: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(link, target)
 }
 
+/// diskFileSystemProvider.ts `openFileForWrite` and `NamedPipe.write`: opening a named pipe waits for a reader, so it
+/// opens non-blocking and fails at once without one; a full pipe is waited on (10ms, doubling to 100ms), never retried
+/// from the start, as data that reached the pipe cannot be taken back.
+#[cfg(unix)]
+fn write_named_pipe(file: &Path, content: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+    const ENXIO: i32 = 6;
+    let opened = std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(file);
+    let mut pipe = match opened {
+        Ok(pipe) => pipe,
+        Err(err) if err.raw_os_error() == Some(ENXIO) => return Err(provider_error(UNAVAILABLE, "Named pipe has no reader")),
+        Err(err) => return Err(io_error(err, "open", file)),
+    };
+    let mut written = 0;
+    let mut retry_delay = 10;
+    while written < content.len() {
+        match pipe.write(&content[written..]) {
+            Ok(count) => {
+                written += count;
+                retry_delay = 10;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(retry_delay));
+                retry_delay = (retry_delay * 2).min(100);
+            }
+            Err(err) => return Err(io_error(err, "write", file)),
+        }
+    }
+    Ok(())
+}
+
 /// Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
 #[cfg(windows)]
 fn symlink(link: &Path, source: &Path, target: &Path) -> std::io::Result<()> {
@@ -194,6 +227,10 @@ impl FileSystem for Disk {
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()> {
         let file = path(resource)?;
         validate_write(file, create, overwrite)?;
+        #[cfg(unix)]
+        if std::fs::metadata(file).is_ok_and(|metadata| std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type())) {
+            return write_named_pipe(file, content);
+        }
         std::fs::write(file, content).map_err(|err| io_error(err, "open", file))
     }
 

@@ -565,6 +565,26 @@ mod tests {
         std::fs::remove_dir_all(&dir.path).unwrap();
     }
 
+    /// diskFileSystemProvider.test.ts named pipes: a write with no reader fails at once, with one it gets the content.
+    #[cfg(unix)]
+    #[test]
+    fn fifo_write_fails_without_a_reader_and_reaches_one() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = scratch("fifo");
+        let pipe = dir.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe.path).status().unwrap().success());
+        let fs = &mut Disk;
+        assert!(write_file(fs, &pipe, b"no one").unwrap_err().message.contains("Named pipe has no reader"));
+        let o_nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+        let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
+        write_file(fs, &pipe, b"hello").unwrap();
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"hello");
+        std::fs::remove_dir_all(&dir.path).unwrap();
+    }
+
     /// A case sensitive `mem` provider without `copy` next to the disk, as the api tests' `TestFS`.
     #[derive(Default)]
     struct Memory {
