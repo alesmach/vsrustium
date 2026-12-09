@@ -103,7 +103,11 @@ fn cmd_escape_collapses_the_visible_threads(cx: &mut gpui::TestAppContext) {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
-    cx.simulate_keystrokes("cmd-escape");
+    cx.simulate_keystrokes(match crate::keybindings::OS {
+        crate::keybindings::Os::Macintosh => "cmd-escape",
+        crate::keybindings::Os::Linux => "ctrl-escape",
+        crate::keybindings::Os::Windows => "alt-backspace",
+    });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {
         let states: Vec<u64> = workbench.comments.controllers[0].threads.iter().map(|thread| thread.collapse_state).collect();
