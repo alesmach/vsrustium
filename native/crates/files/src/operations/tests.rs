@@ -219,3 +219,18 @@ fn delete_of_a_missing_file_fails() {
     assert_eq!(apply(&mut fs, vec![edit], None).unwrap_err().message, "file:///missing does not exist and can not be deleted");
     assert!(fs.events.is_empty());
 }
+
+/// bulkFileEdits.ts `isDeleteOfAncestor`: a folder deleted after its contents is checked once they are gone.
+#[test]
+fn bulk_edit_deletes_a_folder_after_its_contents_in_a_step_of_its_own() {
+    let mut fs = Recorder::default();
+    fs.entries.insert("/f".into(), (DIRECTORY, Vec::new()));
+    fs.entries.insert("/f/a".into(), (FILE, b"a".to_vec()));
+    fs.entries.insert("/g".into(), (FILE, b"g".to_vec()));
+    let delete = |path: &str| FileEdit::Delete { old: Resource::file(path), options: FileEditOptions::default(), undoes_create: false };
+    let undo = apply(&mut fs, vec![delete("/f/a"), delete("/g"), delete("/f")], None).unwrap();
+    assert_eq!(undo.operations.len(), 2, "the folder's delete is its own step");
+    assert!(fs.entries.is_empty());
+    assert_eq!(is_equal_or_parent(&Resource::file("/F/a"), &Resource::file("/f")), !cfg!(target_os = "linux"));
+    assert!(!is_equal_or_parent(&Resource::file("/fa"), &Resource::file("/f")));
+}
