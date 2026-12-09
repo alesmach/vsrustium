@@ -491,3 +491,18 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// git 1.148.0 package.json: "Opening the Git repository..." while `git.openingLocation`, and Open Merge Editor in the
+/// Command Palette on a file with merge conflicts.
+#[test]
+fn git_1_148_scm_welcome_and_open_merge_editor_follow_their_context_keys() {
+    use crate::workbench::views_welcome::{SCM_VIEW, view_contents, visible_contents};
+    let git = exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/git"), true).unwrap();
+    let context = |opening: bool| std::collections::HashMap::from([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
+    let contents = view_contents(SCM_VIEW, std::slice::from_ref(&git));
+    let shown = |opening: bool| visible_contents(&contents, &context(opening)).into_iter().any(|content| content.content == "Opening the Git repository...");
+    assert!(shown(true));
+    assert!(!shown(false));
+    let palette = git.description["contributes"]["menus"]["commandPalette"].as_array().unwrap().iter().find(|item| item["command"] == "git.openMergeEditor").unwrap();
+    assert!(crate::contextkey::Expr::deserialize(palette["when"].as_str().unwrap()).unwrap().evaluate(&context(false)));
+}
