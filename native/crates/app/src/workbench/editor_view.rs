@@ -503,13 +503,13 @@ impl Workbench {
         self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
     }
 
-    /// `--modern-ui-connected-tab-border`: a customized tab border, else the header's tabs border; in high contrast the
-    /// focus border of the active group.
-    fn connected_tab_border(&self) -> Rgba {
+    /// `--modern-ui-connected-tab-border`: a customized tab border, else `modernPanel.border` (1.148), the header's tabs
+    /// border or the tab border; in high contrast the focus border of the active group.
+    pub(super) fn connected_tab_border(&self) -> Rgba {
         match self.theme.kind {
             ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => self.color("focusBorder"),
             _ => self.theme.custom_tab_border().unwrap_or_else(|| {
-                ["editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
+                ["modernPanel.border", "editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
                     .into_iter()
                     .find_map(|key| self.theme.color(key))
                     .expect("editor.background has a registry default")

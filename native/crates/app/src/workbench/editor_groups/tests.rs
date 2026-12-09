@@ -608,6 +608,23 @@ fn the_pill_tab_style_draws_floating_pills(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// connectedEditorTabs.css (1.148): the connected tabs' border is `modernPanel.border` before the header's tabs border.
+#[gpui::test]
+fn connected_tabs_take_the_modern_panel_border(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("connected-border", &["a.txt"], cx);
+    let border = workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let customized = r##"{ "workbench.experimental.modernUIEditorTabStyle": "connected", "workbench.colorCustomizations": { "modernPanel.border": "#ff0000" } }"##;
+        std::fs::write(dir.join("User/settings.json"), customized).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        workbench.connected_tab_border()
+    });
+    assert_eq!(border, gpui::rgb(0xff0000));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// tabs.css `two-tab-bars` with pills: both bars are 32px high, the pinned bar's pills 6px below its top and the
 /// lower bar's 2px below its own, so 4px separate the two rows where two 32px bars would leave 8px.
 #[gpui::test]
