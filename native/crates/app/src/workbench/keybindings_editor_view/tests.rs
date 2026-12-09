@@ -26,6 +26,7 @@ fn entry(keybinding: &str, when: &str, is_default: bool, command_label: &str) ->
         when: when.into(),
         is_default,
         source: if is_default { Source::System } else { Source::User },
+        system_wide: false,
     };
     Entry { row, matches: EntryMatches::default() }
 }

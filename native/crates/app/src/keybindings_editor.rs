@@ -52,6 +52,8 @@ pub struct Row {
     pub when: String,
     pub is_default: bool,
     pub source: Source,
+    /// `"systemWide": true` of the user's entry.
+    pub system_wide: bool,
 }
 
 impl Row {
@@ -61,7 +63,7 @@ impl Row {
             Source::Contributed(extension) => extension.id.clone(),
             source => source.label().expect("only extensions have no label").to_string(),
         };
-        format!("{}{}{}{}", self.command, keybindings::aria_label(&self.keybinding), self.when, source)
+        format!("{}{}{}{}{}", self.command, keybindings::aria_label(&self.keybinding), self.when, source, self.system_wide)
     }
 }
 
@@ -205,6 +207,7 @@ fn row(command: &str, item: &Item, commands: &HashMap<&str, &MenuItem>) -> Row {
         when: item.when.as_ref().map(Expr::serialize).unwrap_or_default(),
         is_default: item.is_default,
         source,
+        system_wide: item.system_wide,
     }
 }
 

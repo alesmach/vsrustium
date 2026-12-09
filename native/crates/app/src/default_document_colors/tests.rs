@@ -18,6 +18,14 @@ fn hex_colors_in_strings_are_found() {
 }
 
 #[test]
+fn hex_like_identifiers_are_not_colors() {
+    let none = ["class MyClass {\n\t#add() {}\n}", "#add-mailbox", "const color = ' #add(';", "  #ffffff-suffix", "#add.call()", "#add:"];
+    assert_eq!(none.map(|text| colors(text).len()), [0; 6]);
+    let one = ["#add", "#add;", "#add)", "#add,", "#add }", "'#add'", "\"#add\"", "#add\nnext"];
+    assert_eq!(one.map(|text| colors(text).len()), [1; 8]);
+}
+
+#[test]
 fn existing_functionality_still_works() {
     for text in ["const color = ' #ff0000';", "#ff0000", "  #ff0000"] {
         assert_eq!(colors(text).len(), 1, "{text}");

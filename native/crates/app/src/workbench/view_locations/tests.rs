@@ -691,6 +691,32 @@ fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(
     assert!(cx.debug_bounds("workbench.action.closeAuxiliaryBar").is_none(), "Hide shows only with the default location");
 }
 
+/// auxiliaryBarPart.ts `shouldShowCompositeBar` in 1.148: with `workbench.activityBar.autoHide`, a secondary side bar
+/// with one container shows its title without the composite bar, also with the activity bar at its default location.
+#[gpui::test]
+fn auto_hide_hides_the_secondary_side_bar_tabs_with_one_container(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.drop_composite(MARKERS_CONTAINER_ID, Part::AuxiliaryBar, None, window, cx);
+        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
+        workbench.set_part_hidden(Part::Panel, true, cx);
+    });
+    let tab_shown = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.debug_bounds("active-composite-tab").is_some()
+    };
+    assert!(tab_shown(cx), "the tabs show without auto-hide");
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("workbench.activityBar.autoHide", json!(true));
+        cx.notify();
+    });
+    assert!(!tab_shown(cx), "one container: no tabs");
+    assert!(cx.debug_bounds("pane-composite-title").is_some(), "the title shows");
+    assert!(cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").is_some(), "the title keeps its actions");
+}
+
 /// compositeBarActions.ts `DelayedDragHandler`: a header held over an unchecked activity item for 800ms opens it.
 #[gpui::test]
 fn a_header_held_over_an_activity_item_opens_it_after_800ms(cx: &mut TestAppContext) {
