@@ -58,8 +58,12 @@
 			object-fit: contain;
 		}
 
+		/* The host page's default styles cap `img` at the viewer's size (pre/index.html `img, video`), which the
+		   workbench DOM upstream draws in does not have: zoomed past it, the image would stop growing. */
 		.image-viewer img:not(.scale-to-fit) {
 			flex-shrink: 0;
+			max-width: none;
+			max-height: none;
 		}
 
 		.image-viewer img.pixelated {
