@@ -74,6 +74,10 @@ impl Workbench {
             }
             Outcome::done()
         });
+        self.commands.register("workbench.action.collapseVisibleComments", |workbench, _, window, cx| {
+            workbench.collapse_visible_comments(window, cx);
+            Outcome::done()
+        });
         // `CommentCommandId.Hide` in a comment input: `getParentThread().collapse()` selects the thread's range.
         self.commands.register("workbench.action.hideComment", |workbench, _, window, cx| {
             // `collapseAndFocusRange` of the thread whose comments have the focus: the editor takes it back on the range.
@@ -107,6 +111,47 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+    }
+
+    /// commentsController.ts `collapseVisibleComments`: each shown thread of the active editor whose range touches the
+    /// visible lines collapses (`collapse(true)`), after `confirmCommentThreadCollapse` when its forms hold text.
+    fn collapse_visible_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.pane_editor() else { return };
+        let lines = editor.visible_lines(self.pane_editor_viewport());
+        let (first, last) = (editor.model_line(lines.start), editor.model_line(lines.end - 1));
+        let uri = editor.document().uri();
+        let mut visible = Vec::new();
+        for controller in &self.comments.controllers {
+            for thread in controller.threads.iter().filter(|thread| thread.zone_shown() && thread.resource["path"] == uri["path"] && thread.resource["scheme"] == uri["scheme"]) {
+                let Some(range) = &thread.range else { continue };
+                if position(range, "startLineNumber", "startColumn").line <= last && position(range, "endLineNumber", "endColumn").line >= first {
+                    let unsubmitted = self.comments.forms.iter().any(|form| (form.controller, form.thread) == (controller.handle, thread.handle) && !self.form_text(form).is_empty());
+                    visible.push((controller.handle, thread.handle, unsubmitted));
+                }
+            }
+        }
+        let confirm = self.setting("comments.thread.confirmOnCollapse") == "whenHasUnsubmittedComments";
+        cx.spawn_in(window, async move |workbench, cx| {
+            for (controller, thread, unsubmitted) in visible {
+                if confirm && unsubmitted && !confirm_comment_thread_collapse(&workbench, cx).await {
+                    continue;
+                }
+                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.collapse_comment_thread(controller, thread, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// commentThreadZoneWidget.ts `doCollapse`: the thread turns Collapsed and its forms close with their text.
+    fn collapse_comment_thread(&mut self, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.comment_thread_mut(controller, thread) else { return };
+        state.set_collapse_state(COLLAPSED);
+        let comments: Vec<Option<u64>> = self.comments.forms.iter().filter(|form| (form.controller, form.thread) == (controller, thread)).map(|form| form.comment).collect();
+        for comment in comments {
+            self.hide_comment_reply(controller, thread, comment, window, cx);
+        }
+        self.sync_comment_widgets();
+        cx.notify();
     }
 
     /// `changeAllCollapseState`: every thread takes the state `new_state` gives for its `CommentThreadState`.
@@ -240,6 +285,28 @@ fn nearest_thread(mut threads: Vec<(u64, u64, Option<Value>)>, after: Position, 
         return threads.into_iter().find(|(.., range)| start(range).is_none_or(|start| (after.line, after.column) > (start.line, start.column)));
     }
     threads.into_iter().find(|(.., range)| start(range).is_some_and(|start| (start.line, start.column) > (after.line, after.column)))
+}
+
+/// commentThreadEditorWidget.ts `confirmCommentThreadCollapse` for a thread with unsubmitted comments; "Never ask me
+/// again" sets `comments.thread.confirmOnCollapse` to `never`. With dialogs skipped, confirmed.
+async fn confirm_comment_thread_collapse(workbench: &gpui::WeakEntity<Workbench>, cx: &mut gpui::AsyncWindowContext) -> bool {
+    let message = "Collapsing this comment thread will discard unsubmitted comments. Are you sure you want to discard these comments?";
+    let answer = workbench.update_in(cx, |workbench, window, cx| match workbench.skip_dialogs {
+        true => None,
+        false => Some(crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, gpui::PromptLevel::Warning, message, None, &["Discard", "Cancel"], Some("Never ask me again"), cx)),
+    });
+    let checked = match answer {
+        Ok(Some(answer)) => match answer.await {
+            Ok((0, checked)) => checked,
+            _ => return false,
+        },
+        Ok(None) => return true,
+        Err(_) => return false,
+    };
+    if checked {
+        let _ = workbench.update(cx, |workbench, _| workbench.update_setting("comments.thread.confirmOnCollapse", json!("never")));
+    }
+    true
 }
 
 fn position(range: &Value, line: &str, column: &str) -> Position {

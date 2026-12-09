@@ -215,10 +215,10 @@ impl Workbench {
         self.global_editor_font_info().line_height
     }
 
-    /// The instruction breakpoint at an address, its reference's base address known (`_instructionBpList`).
+    /// The instruction breakpoint at an address (disassemblyView.ts 1.148 matches `_instructionBpList` by `address`, so
+    /// a breakpoint set under an earlier instruction reference still shows).
     fn instruction_breakpoint_at(&self, address: u64) -> Option<&crate::debug::InstructionBreakpoint> {
-        let model = &self.disassembly_view.model;
-        self.debug.model.instruction_breakpoints.iter().find(|breakpoint| model.reference_address(&breakpoint.instruction_reference).map(|base| base.wrapping_add_signed(breakpoint.offset)) == Some(address))
+        self.debug.model.instruction_breakpoints.iter().find(|breakpoint| breakpoint.address == address)
     }
 
     /// The top frames' and the focused frame's instruction addresses (`currentInstructionAddresses`,
@@ -574,5 +574,11 @@ mod tests {
         assert_eq!((sent["arguments"]["breakpoints"][0]["instructionReference"].clone(), sent["arguments"]["breakpoints"][0]["offset"].clone()), (json!("0x1000"), json!(4)));
         workbench.update(cx, |workbench, cx| workbench.toggle_instruction_breakpoint(0x1004, cx));
         assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.instruction_breakpoints.is_empty()), "a second click removes it");
+
+        // disassemblyView.test.ts "renders and updates a breakpoint when reopened at a different instruction reference".
+        workbench.update(cx, |workbench, _| drop(workbench.debug.model.add_instruction_breakpoint("0xbad", 4, 0x1004, &json!({}))));
+        assert!(workbench.read_with(cx, |workbench, _| workbench.instruction_breakpoint_at(0x1004).is_some()), "matched by address");
+        workbench.update(cx, |workbench, cx| workbench.toggle_instruction_breakpoint(0x1004, cx));
+        assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.instruction_breakpoints.is_empty()), "a click removes it by address");
     }
 }

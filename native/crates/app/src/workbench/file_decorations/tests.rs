@@ -15,6 +15,19 @@ use crate::workbench::Workbench;
 use crate::workbench::layout::Part;
 use crate::workbench::part_view::CachedPart;
 
+/// labels.ts `alignBadgeLastCharacter` (1.148.0 labels.test.ts): the last grapheme splits off only where shaping and
+/// bidi layout survive the split.
+#[test]
+fn a_badge_splits_off_its_last_character_only_where_safe() {
+    let split = |badge: &str| super::split_badge_last_character(badge).map(|(prefix, last)| [prefix, last]);
+    assert_eq!(split("2, M").unwrap(), ["2, ", "M"]);
+    assert_eq!(split("123, e\u{0301}").unwrap(), ["123, ", "e\u{0301}"], "one grapheme of two chars");
+    let kept_whole = ["تم", "2, تم", "تم, M", "١, ٢", "\u{202E}1, M", "कक", "fi"];
+    assert_eq!(kept_whole.map(split), [None, None, None, None, None, None, None]);
+    let split_off = ["↓M", "↓M, M", "2, M", "M"].map(|badge| split(badge).map(|parts| parts.concat()));
+    assert_eq!(split_off, [Some("↓M".into()), Some("↓M, M".into()), Some("2, M".into()), Some("M".into())]);
+}
+
 #[gpui::test]
 fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

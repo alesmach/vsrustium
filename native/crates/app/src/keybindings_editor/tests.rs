@@ -65,6 +65,15 @@ fn fetch_returns_distinct_keybindings() {
 }
 
 #[test]
+fn fetch_keeps_bindings_with_different_system_wide_scope_distinct() {
+    let items = [user("scope", "escape"), Item { system_wide: true, ..user("scope", "escape") }];
+    let entries = model(&items, &[], &[]).fetch("", false);
+    let mut scopes: Vec<bool> = of(&entries, "scope").iter().map(|entry| entry.row.system_wide).collect();
+    scopes.sort();
+    assert_eq!(scopes, [false, true]);
+}
+
+#[test]
 fn fetch_returns_default_keybindings_sorted_by_command_id() {
     let items = [item("b1", "escape", None, true), item("c1", "escape escape", None, true), item("a1", "backspace", None, true)];
     assert_eq!(bound(&model(&items, &[], &[]).fetch("", false)), pairs(&[&items[2], &items[0], &items[1]]));

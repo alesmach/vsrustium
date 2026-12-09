@@ -236,6 +236,23 @@ impl LineLayout {
         unreachable!("the last column returns")
     }
 
+    /// Whether `x` falls on an injection (`detail.injectedText` of a `CONTENT_TEXT` mouse target).
+    pub fn on_injection(&self, x: f32) -> bool {
+        let mut left = 0.;
+        let mut previous = None;
+        for &(at, width, _) in &self.injections {
+            if previous != Some(at) {
+                left = self.x(at);
+                previous = Some(at);
+            }
+            if (left..left + width).contains(&x) {
+                return true;
+            }
+            left += width;
+        }
+        false
+    }
+
     /// `column_at` as the x of the model text alone, which the click handlers take.
     pub fn model_visible(&self, x: f32) -> f32 {
         self.text_x[self.column_at(x)]

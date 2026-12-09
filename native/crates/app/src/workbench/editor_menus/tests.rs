@@ -76,6 +76,25 @@ fn the_editor_menu_moves_the_cursor_to_the_pointer_unless_a_selection_holds_it(c
 }
 
 #[gpui::test]
+fn a_right_click_on_injected_text_shows_no_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
+    use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
+    let (_dir, workbench, cx) = workbench_with("editor-menu-injected", &["a.txt"], cx);
+    let hint = InjectedText { position: Position::new(0, 5), columns: 4., content: "hint".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id: 1, at_range_start: false };
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().injected_text = vec![hint]);
+    let selections = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
+    let pointer = point(px(400.), px(200.));
+    let char_width = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().line_layout(0).x(1));
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_text_context_menu(0, char_width * 6.5, pointer, window, cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()));
+    assert_eq!(selections(cx), [Selection::caret(Position::new(0, 0))]);
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_text_context_menu(0, char_width * 10.2, pointer, window, cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+    assert_eq!(selections(cx), [Selection::caret(Position::new(0, 6))]);
+}
+
+#[gpui::test]
 fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-menu", &["a.txt", "b.txt", "c.txt", "d.txt"], cx);
     let pointer = super::point_anchor(point(px(200.), px(50.)));
@@ -331,6 +350,37 @@ fn a_press_below_the_last_line_puts_the_cursor_at_its_end(cx: &mut TestAppContex
     assert_eq!(selections(cx), [Selection::caret(Position::new(0, 2))], "a press on a line stays on it");
     cx.simulate_click(point(lines.origin.x + px(16.), lines.origin.y + px(line_height * 5.)), gpui::Modifiers::none());
     assert_eq!(selections(cx), [Selection::caret(Position::new(1, 11))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 1.148 mouseTarget.ts `_hitTestMargin` and folding.css: a press in the line decorations lane off a decoration puts
+/// the caret at the line's start, and only the folding chevron toggles its region.
+#[gpui::test]
+fn a_press_in_the_empty_decorations_lane_places_the_caret_and_only_the_chevron_folds(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("decorations-lane", &["a.txt"], cx);
+    workbench.update(cx, |workbench, cx| {
+        let edit = (Position::new(0, 0), Position::new(1, 11), "one\n  two\n  three\n\nfour".to_string(), false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+        cx.notify();
+    });
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let lines = cx.debug_bounds("editor-view-lines").expect("the text area shows");
+    let line_height = workbench.read_with(cx, |workbench, _| workbench.editors.viewport.line_height);
+    let selections = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
+    let collapsed = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().folding.has_hidden());
+    let lane = |line: f32| point(lines.origin.x - px(3.), lines.origin.y + px(line_height * (line + 0.5)));
+
+    cx.simulate_click(lane(4.), gpui::Modifiers::none());
+    assert_eq!(selections(cx), [Selection::caret(Position::new(4, 0))], "the empty lane places the caret");
+    cx.simulate_click(point(lines.origin.x + px(200.), lane(3.).y), gpui::Modifiers::none());
+    assert_eq!(selections(cx), [Selection::caret(Position::new(3, 0))], "right of an empty line: its first column");
+    cx.simulate_click(lane(0.), gpui::Modifiers::none());
+    assert_eq!((selections(cx), collapsed(cx)), (vec![Selection::caret(Position::new(0, 0))], false), "beside the chevron: no fold");
+    let chevron = cx.debug_bounds("fold-chevron-0").expect("line 0 starts a region");
+    cx.simulate_click(chevron.center(), gpui::Modifiers::none());
+    assert!(collapsed(cx), "the chevron folds");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

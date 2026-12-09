@@ -67,6 +67,8 @@ pub enum MenuId {
     DiffEditorViewSubmenu,
     /// `MenuId.MultiDiffEditorFilesViewAndPosition`: the multi diff editor title `...`'s Files View & Position.
     MultiDiffEditorFilesViewAndPosition,
+    /// `MenuId.MultiDiffEditorFileListToggle`: the Toggle Files split button's primary action and dropdown.
+    MultiDiffEditorFileListToggle,
     /// `MenuId.EmptyEditorGroupContext`: the context menu of an empty editor group.
     EmptyEditorGroupContext,
     StickyScrollContext,
@@ -564,7 +566,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.install.anotherVersion", "Install Specific Version...", "0_install", 3., Some("extensionStatus == 'uninstalled' && isGalleryExtension && isExtensionAllowed && !extensionDisallowInstall"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.copyExtension", "Copy", "1_copy", 0., None, None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.copyExtensionId", "Copy Extension ID", "1_copy", 0., None, None),
-    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyLink", "Copy Link", "1_copy", 0., Some("isGalleryExtension && galleryHasExtensionLink"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.copyLink", "Copy Link", "1_copy", 0., Some("extensionHasGalleryLink"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.configure", "Settings", "2_configure", 1., Some("extensionStatus == 'installed' && extensionHasConfiguration"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.configureKeybindings", "Keyboard Shortcuts", "2_configure", 2., Some("extensionStatus == 'installed' && extensionHasKeybindings"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.ignoreRecommendation", "Ignore Recommendation", "3_recommendations", 1., Some("isExtensionRecommended"), None),
@@ -659,8 +661,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     // editor.contribution.ts: the editor title's `...` (its groups but `navigation`). Lock Group is a title icon in an
     // editor window and Maximize Group needs several groups.
     (MenuId::EditorTitle, Some(MenuId::DiffEditorViewSubmenu), "", "Diff View", "1_diff", 10., Some("isInDiffEditor && !isSessionsWindow"), None),
-    // multiDiffEditor/browser/actions.ts: Files View & Position, the file list's sides.
-    (MenuId::EditorTitle, Some(MenuId::MultiDiffEditorFilesViewAndPosition), "", "Files View & Position", "z_files", 0., Some("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable && !isSessionsWindow"), None),
+    // multiDiffEditor/browser/actions.ts: Toggle Files, a split button (`isSplitButton: { excludePrimaryActionFromDropdown: true }`).
+    (MenuId::EditorTitle, Some(MenuId::MultiDiffEditorFileListToggle), "", "Files View & Position", "navigation", 100001., Some("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable && !isSessionsWindow"), None),
     (MenuId::EditorTitle, None, "workbench.action.showEditorsInGroup", "Show Opened Editors", "3_open", 10., Some("!editorPartModal"), None),
     (MenuId::EditorTitle, None, "workbench.action.closeEditorsInGroup", "Close All", "5_close", 10., Some("!editorPartModal"), None),
     (MenuId::EditorTitle, None, "workbench.action.closeUnmodifiedEditors", "Close Saved", "5_close", 20., Some("!editorPartModal"), None),
@@ -986,16 +988,23 @@ pub fn workbench_menus() -> Vec<MenuItem> {
     // multiDiffEditor/browser/actions.ts `SetFileListPositionAction` and `SetFileListViewModeAction`, checked by the
     // list's position and view mode.
     let file_list = Expr::deserialize("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable");
-    for (id, title, position, order) in [("multiDiffEditor.positionFileListLeft", "On the Left", "left", 1.), ("multiDiffEditor.positionFileListRight", "On the Right", "right", 2.)] {
-        let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListPosition == '{position}'")));
-        let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
-        items.push(MenuItem { menu: MenuId::MultiDiffEditorFilesViewAndPosition, entry, title: title.into(), group: "2_position".into(), order, when: file_list.clone() });
+    for menu in [MenuId::MultiDiffEditorFilesViewAndPosition, MenuId::MultiDiffEditorFileListToggle] {
+        for (id, title, position, order) in [("multiDiffEditor.positionFileListLeft", "Left", "left", 1.), ("multiDiffEditor.positionFileListRight", "Right", "right", 2.)] {
+            let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListPosition == '{position}'")));
+            let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
+            items.push(MenuItem { menu, entry, title: title.into(), group: "2_position".into(), order, when: file_list.clone() });
+        }
+        for (id, title, mode, order) in [("multiDiffEditor.viewFileListAsList", "View as List", "list", 1.), ("multiDiffEditor.viewFileListAsTree", "View as Tree", "tree", 2.)] {
+            let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListViewMode == '{mode}'")));
+            let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
+            items.push(MenuItem { menu, entry, title: title.into(), group: "1_view".into(), order, when: file_list.clone() });
+        }
     }
-    for (id, title, mode, order) in [("multiDiffEditor.viewFileListAsList", "View as List", "list", 1.), ("multiDiffEditor.viewFileListAsTree", "View as Tree", "tree", 2.)] {
-        let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListViewMode == '{mode}'")));
-        let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };
-        items.push(MenuItem { menu: MenuId::MultiDiffEditorFilesViewAndPosition, entry, title: title.into(), group: "1_view".into(), order, when: file_list.clone() });
-    }
+    // actions.ts `ToggleFileListAction`: the split button's primary action, checked while the list shows.
+    let toggled = Toggled::when(Expr::deserialize("multiDiffEditorFileListEnabled"));
+    let files_view = Expr::deserialize("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable && !isSessionsWindow");
+    let entry = Entry::Command { id: "multiDiffEditor.toggleFileList".into(), precondition: files_view, toggled, alt: None };
+    items.push(MenuItem { menu: MenuId::MultiDiffEditorFileListToggle, entry, title: "Toggle Files".into(), group: "navigation".into(), order: 1., when: None });
     // terminal.stickyScroll.contribution.ts: Toggle Sticky Scroll, checked by its setting.
     let entry = Entry::Command { id: "workbench.action.terminal.toggleStickyScroll".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("config.terminal.integrated.stickyScroll.enabled == true")), alt: None };
     items.push(MenuItem { menu: MenuId::TerminalStickyScrollContext, entry, title: "Sticky Scroll".into(), group: String::new(), order: 0., when: None });
@@ -1166,6 +1175,8 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     let mut icons = crate::workbench::scm_actions::command_icons();
     // toggleWordWrap.ts: the editor title items' `Codicon.wordWrap`.
     icons.insert("editor.action.toggleWordWrap".to_string(), CommandIcon::Codicon("word-wrap".into()));
+    // multiDiffEditor/browser/actions.ts `ToggleFileListAction`: `Codicon.listFlat`.
+    icons.insert("multiDiffEditor.toggleFileList".to_string(), CommandIcon::Codicon("list-flat".into()));
     // debugIcons.ts `debugInspectMemory`.
     icons.insert("workbench.debug.viewlet.action.viewMemory".to_string(), CommandIcon::Codicon("debug-inspect-memory".into()));
     // localHistory.ts `LOCAL_HISTORY_ICON_RESTORE`.

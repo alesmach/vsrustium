@@ -673,6 +673,20 @@ fn a_panel_tab_hover_appends_the_badge_description(cx: &mut TestAppContext) {
     assert!(text.starts_with("Problems (") && text.ends_with(") - Total 2 Problems"), "{text}");
 }
 
+/// compositeBarActions.ts `computeTitle`: an activity bar item's hover appends its badges' descriptions.
+#[gpui::test]
+fn an_activity_bar_item_hover_appends_the_badge_descriptions(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-activity-badge", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("a");
+    let (title, name) = workbench.update_in(cx, |workbench, window, _| {
+        let name = workbench.keybindings.resolver.append_keybinding("Explorer", "workbench.view.explorer", &workbench.key_context(window));
+        (workbench.composite_title("Explorer", "workbench.view.explorer", window), name)
+    });
+    assert_eq!(title, format!("{name} - 1 unsaved file"));
+}
+
 /// The side bar title's "Views and More Actions..." is the tab stop before the first pane header.
 #[gpui::test]
 fn the_side_bar_title_more_actions_is_the_tab_stop_before_the_first_pane_header(cx: &mut TestAppContext) {
