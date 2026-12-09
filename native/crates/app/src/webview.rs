@@ -90,6 +90,41 @@ impl Webview {
         Webview { native, resources, pending: Some(Vec::new()) }
     }
 
+    /// `new`, drawn as an element of the window's content where GPUI composites native views (macOS): the body paints
+    /// `element` in place of `place`, and the view has the keyboard while `focus_handle` is focused.
+    #[allow(clippy::too_many_arguments, reason = "new's inputs and the App the element is made in")]
+    pub fn new_element(window: &mut gpui::Window, cx: &mut gpui::App, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
+        let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: RefCell::new(roots), events });
+        let url = host_page_url(id, origin, extension_id);
+        #[cfg(target_os = "macos")]
+        let native = Native::element(window, cx, resources.clone(), url);
+        #[cfg(not(target_os = "macos"))]
+        let native = {
+            let _ = cx;
+            Native::new(window, resources.clone(), url)
+        };
+        Webview { native, resources, pending: Some(Vec::new()) }
+    }
+
+    /// The element that shows a webview made by `new_element` on macOS.
+    pub fn element(&self) -> Option<gpui::NativeView> {
+        #[cfg(target_os = "macos")]
+        return self.native.native_element();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// The focus handle that gives an element's view the keyboard (`element`).
+    pub fn focus_handle(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        #[cfg(target_os = "macos")]
+        return self.native.focus_handle(cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = cx;
+            None
+        }
+    }
+
     /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
     pub fn send(&mut self, channel: &str, data: Value) {
         let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
