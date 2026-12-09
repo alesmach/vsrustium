@@ -44,14 +44,14 @@ Release builds of both with default settings and the same built-in extensions, A
 ## Coverage
 
 <!-- coverage:start -->
-**496 of 556 items done (89%).** 438 of the 439 parts of VS Code 1.148.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 59 work items are still open: 7 for Linux, 35 for Windows, 17 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**504 of 556 items done (90%).** 438 of the 439 parts of VS Code 1.148.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 51 work items are still open: 7 for Linux, 35 for Windows, 9 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 438
     "Works, with open gaps" : 1
-    "Work items still open" : 59
+    "Work items still open" : 51
     "Left out on purpose" : 155
 ```
 
@@ -80,7 +80,7 @@ pie showData
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
 | M24 Windows | 1 | 35 | `░░░░░░░░░░░░░░░░░░░░` 2% |
-| M21 uplift | 37 | 17 | `█████████████░░░░░░░` 68% |
+| M21 uplift | 45 | 9 | `████████████████░░░░` 83% |
 | M23 Linux | 20 | 7 | `██████████████░░░░░░` 74% |
 
 </details>
