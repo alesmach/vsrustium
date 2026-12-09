@@ -92,7 +92,8 @@ impl Watch {
         if !relative_path.is_empty() && self.excludes.iter().any(|exclude| exclude.is_match(&relative_path)) {
             return None;
         }
-        Some(self.root.join(relative))
+        // nodejsWatcherLib.ts `requestResource`: the watched path itself as requested; `join("")` appends a separator.
+        Some(if relative_path.is_empty() { self.root.clone() } else { self.root.join(relative) })
     }
 }
 
@@ -481,6 +482,8 @@ fn deliver_batches(receiver: &Receiver<Change>, watches: &Mutex<HashMap<u64, Wat
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::*;
     use ChangeType::*;
 
@@ -834,6 +837,58 @@ mod tests {
         }
         assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// nodejsWatcherLib.ts `doWatchWithNodeJS`: a watched file's change names the requested path, which a reload reads.
+    #[test]
+    fn a_watched_file_reports_its_own_path() {
+        let dir = std::env::temp_dir().join(format!("files-watch-single-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("alone.txt");
+        std::fs::write(&file, "").unwrap();
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
+        watcher.watch(1, &file, false, &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(&file, "changed").unwrap();
+        let mut seen: Vec<Change> = Vec::new();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.iter().any(|change| change.path == file) {
+                break;
+            }
+        }
+        // `Path` equality ignores a trailing separator; its file Uri does not. FSEvents may also
+        // report the file's creation just before the watch, as the same path.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut delivered: Vec<&OsStr> = seen.iter().map(|change| change.path.as_os_str()).collect();
+        delivered.dedup();
+        assert_eq!(delivered, [file.as_os_str()]);
+    }
+
+    /// nodejsWatcherLib.ts `onWatchedPathDeleted(requestResource)`: a watched folder's own deletion names the folder.
+    #[test]
+    fn a_deleted_watched_folder_reports_its_own_path() {
+        let dir = std::env::temp_dir().join(format!("files-watch-own-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
+        watcher.watch(1, &dir, true, &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::remove_dir(&dir).unwrap();
+        let mut seen: Vec<Change> = Vec::new();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.iter().any(|change| change.path == dir && change.kind == Deleted) {
+                break;
+            }
+        }
+        // FSEvents may also report the folder's creation just before the watch.
+        let mut deleted: Vec<&OsStr> = seen.iter().filter(|change| change.kind == Deleted).map(|change| change.path.as_os_str()).collect();
+        deleted.dedup();
+        assert_eq!(deleted, [dir.as_os_str()]);
     }
 
     /// A registered watch below a recursive watch that fails partway through notify's inotify walk keeps its events.
