@@ -1257,7 +1257,8 @@ impl Workbench {
     /// drop picked the group, so `SameGroup` keeps a locked one from handing it on. A terminal of another window's
     /// workbench stays there: upstream detaches it from that window, which the port does not.
     pub(super) fn drop_terminal(&mut self, dragged: DraggedTerminal, group: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !dragged.is_from(cx.entity_id()) {
+        // A terminal whose process exited during the drag is gone (`dispose_terminal`): no group, no editor for it.
+        if !dragged.is_from(cx.entity_id()) || self.terminal_view.instance(dragged.id).is_none() {
             return;
         }
         let Some(target) = self.drop_target_group(group) else { return };

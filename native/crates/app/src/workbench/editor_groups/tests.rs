@@ -372,6 +372,14 @@ fn a_terminal_dropped_on_a_group_moves_from_the_panel_to_that_editor_group(cx: &
     cx.run_until_parked();
     assert_eq!(terminal_tabs(&workbench, cx), vec![Vec::<u32>::new(); 2]);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.terminal_view.group_instances(), vec![vec![first], vec![second]]));
+    // A terminal disposed during the drag: no new group, and no terminal editor without a terminal.
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editor_groups.drop_target = Some((left, Some(crate::editor_grid::Direction::Left)));
+        workbench.drop_terminal(super::DraggedTerminal { workbench: cx.entity_id(), id: first + second + 1 }, left, window, cx);
+        workbench.editor_groups.drop_target = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(terminal_tabs(&workbench, cx), vec![Vec::<u32>::new(); 2]);
     // The middle of the locked right group: no direction, the terminal opens there.
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.editor_groups.drop_target = Some((right, None));
