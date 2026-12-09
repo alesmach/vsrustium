@@ -488,7 +488,8 @@ impl Workbench {
                 // Bracketed paste only when the command is not run.
                 match should_execute {
                     true => instance.send_text(&command_line, true),
-                    false => instance.paste(&command_line),
+                    // `sendText(.., forceBracketedPasteMode)` checks the mode only, not `ignoreBracketedPasteMode`.
+                    false => instance.paste(&command_line, false),
                 }
                 cx.notify();
             });

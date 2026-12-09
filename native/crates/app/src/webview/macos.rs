@@ -6,11 +6,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use block2::RcBlock;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{App, Bounds, FocusHandle, Focusable, NativeView, Pixels, Window};
 pub use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -26,6 +27,9 @@ pub type View = Retained<WKWebView>;
 
 pub(super) struct Native {
     view: View,
+    /// The view as an element of GPUI's content (`Native::element`): GPUI frames, shows and hides it, gives it the
+    /// keyboard while its focus handle is focused, and leaves the cursor to it while the pointer is over it.
+    element: Option<NativeView>,
 }
 
 /// WebKit needs AppKit's main thread, which unit tests do not run on.
@@ -35,58 +39,38 @@ pub fn supported() -> bool {
 
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
-        let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
-        allow_https_scheme_handler();
-        // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
-        let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-        let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
-        // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
-        unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
-        // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
-        unsafe {
-            let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
-            let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
-        }
-        // SAFETY: a getter on the configuration made above, on the main thread.
-        let content = unsafe { configuration.userContentController() };
-        let bridge = MessageHandler::new(mtm, resources);
-        // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
-        unsafe {
-            content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
-            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(BRIDGE_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
-            content.addUserScript(&script);
-        }
-        // SAFETY: main thread; the view copies `configuration`.
-        let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &configuration) };
-        let no = objc2_foundation::NSNumber::new_bool(false);
-        let no: &objc2::runtime::AnyObject = &no;
-        // SAFETY: `drawsBackground` is a key WKWebView answers (private, macOS 10.12+) with an NSNumber; main thread.
-        unsafe {
-            // The page background shows until the host page paints, as the transparent iframe does upstream.
-            view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
-            view.setInspectable(true);
-        }
+        let view = web_view(resources, url);
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
+        Native { view, element: None }
+    }
 
-        let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
-        let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
-        let loading = view.clone();
-        let loaded = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
-            // SAFETY: WebKit passes a rule list or an error.
-            let rules = unsafe { rules.as_ref() }.unwrap_or_else(|| panic!("HTTP_LOOPBACK_ONLY_RULES: {:?}", unsafe { error.as_ref() }));
-            // SAFETY: WebKit calls this on the main thread with `rules` non-null (checked above).
-            unsafe {
-                content.addContentRuleList(rules);
-                loading.loadRequest(&request);
+    /// A webview GPUI draws as an element of the window's content, where elements painted after it cover it and the
+    /// cursor is the page's while the pointer is over it. A child view of GPUI's view, as `new` makes, shows GPUI's
+    /// arrow there: GPUI's cursor rect covers the whole window.
+    pub(super) fn element(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String) -> Self {
+        let view = web_view(resources, url);
+        // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
+        // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
+        // `release_keyboard`, `Drop`).
+        match unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) } {
+            Ok(element) => Native { view, element: Some(element) },
+            Err(_) => {
+                view.setHidden(true);
+                gpui_view(window).addSubview(&view);
+                Native { view, element: None }
             }
-        });
-        // SAFETY: `mtm` proves the main thread.
-        let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.expect("a default content rule list store");
-        // SAFETY: the store copies the block; the strings are alive for the call.
-        unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
-        // The scheme and message handlers are retained by the configuration the view copied.
-        Native { view }
+        }
+    }
+
+    /// The element that shows the view, for a webview made by `element`.
+    pub(super) fn native_element(&self) -> Option<NativeView> {
+        self.element.clone()
+    }
+
+    /// The focus handle that gives the view the keyboard, for a webview made by `element`.
+    pub(super) fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.element.as_ref().map(|element| element.focus_handle(cx))
     }
 
     pub(super) fn view(&self) -> View {
@@ -94,7 +78,8 @@ impl Native {
     }
 
     pub(super) fn hide(&self) {
-        if self.view.isHidden() {
+        // GPUI hides an element's view in a frame that does not paint it.
+        if self.element.is_some() || self.view.isHidden() {
             return;
         }
         self.release_keyboard();
@@ -121,8 +106,12 @@ impl Native {
         }
     }
 
-    /// Gives the keyboard back to GPUI's view, the view's superview.
+    /// Gives the keyboard back to GPUI's view, the view's superview. An element's view has it while its focus handle
+    /// is focused, so GPUI moves it.
     pub(super) fn release_keyboard(&self) {
+        if self.element.is_some() {
+            return;
+        }
         // SAFETY: the view is alive; its superview is GPUI's view or none.
         let (Some(window), Some(mut parent)) = (self.view.window(), unsafe { self.view.superview() }) else { return };
         if let Some(clip) = parent.downcast_ref::<ClipView>() {
@@ -167,14 +156,71 @@ impl Native {
     }
 }
 
+/// A WKWebView loading `url`, with the scheme and message handlers that answer it.
+fn web_view(resources: Rc<Resources>, url: String) -> View {
+    let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
+    allow_https_scheme_handler();
+    // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
+    let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
+    let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
+    // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
+    unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
+    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
+    unsafe {
+        let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
+        let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
+    }
+    // SAFETY: a getter on the configuration made above, on the main thread.
+    let content = unsafe { configuration.userContentController() };
+    let bridge = MessageHandler::new(mtm, resources);
+    // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
+    unsafe {
+        content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(BRIDGE_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
+        content.addUserScript(&script);
+    }
+    // SAFETY: main thread; the view copies `configuration`.
+    let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &configuration) };
+    let no = objc2_foundation::NSNumber::new_bool(false);
+    let no: &objc2::runtime::AnyObject = &no;
+    // SAFETY: `drawsBackground` is a key WKWebView answers (private, macOS 10.12+) with an NSNumber; main thread.
+    unsafe {
+        // The page background shows until the host page paints, as the transparent iframe does upstream.
+        view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
+        view.setInspectable(true);
+    }
+
+    let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
+    let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
+    let loading = view.clone();
+    let loaded = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
+        // SAFETY: WebKit passes a rule list or an error.
+        let rules = unsafe { rules.as_ref() }.unwrap_or_else(|| panic!("HTTP_LOOPBACK_ONLY_RULES: {:?}", unsafe { error.as_ref() }));
+        // SAFETY: WebKit calls this on the main thread with `rules` non-null (checked above).
+        unsafe {
+            content.addContentRuleList(rules);
+            loading.loadRequest(&request);
+        }
+    });
+    // SAFETY: `mtm` proves the main thread.
+    let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.expect("a default content rule list store");
+    // SAFETY: the store copies the block; the strings are alive for the call.
+    unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
+    // The scheme and message handlers are retained by the configuration the view copied.
+    view
+}
+
 impl Drop for Native {
     fn drop(&mut self) {
         // SAFETY: the view is alive in its own drop, on the main thread.
         let content = unsafe { self.view.configuration().userContentController() };
         // SAFETY: removing a handler name is valid whether or not it is still registered.
         unsafe { content.removeScriptMessageHandlerForName(&NSString::from_str(MESSAGE_HANDLER)) };
-        self.release_keyboard();
-        self.view.removeFromSuperview();
+        // GPUI detaches an element's view as the element drops, after this.
+        if self.element.is_none() {
+            self.release_keyboard();
+            self.view.removeFromSuperview();
+        }
     }
 }
 

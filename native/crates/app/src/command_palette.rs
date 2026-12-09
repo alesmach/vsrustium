@@ -225,8 +225,12 @@ impl MenuItem {
 /// The reference's label of a workbench or editor command: `MenuRegistry.getCommand`'s title, else the command
 /// palette item's, else the editor action's (keybindingsEditor.ts `getActionsLabels`).
 pub fn reference_label(id: &str) -> Option<&'static str> {
-    REFERENCE["labels"][id].as_str()
+    REFERENCE["labels"][id].as_str().or_else(|| (cfg!(target_os = "linux") && id == PASTE_SELECTION).then_some("Terminal: Paste Selection into Active Terminal"))
 }
+
+/// terminal.clipboard.contribution.ts registers `pasteSelection` (f1) only on Linux, so the reference's dump, made on
+/// macOS, has neither its label nor its item.
+const PASTE_SELECTION: &str = "workbench.action.terminal.pasteSelection";
 
 /// Whether the reference registers `id` with `metadata.args` (`ICommandMetadata`).
 pub fn has_args_metadata(id: &str) -> bool {
@@ -260,6 +264,19 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         let category = Some(crate::product::name_short().to_owned());
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: "Show Release Notes".into(), category, description: None, when: None, precondition: None, source: None });
     }
+    // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
+    #[cfg(target_os = "linux")]
+    let available = "terminalHasBeenCreated || terminalProcessSupported";
+    #[cfg(target_os = "linux")]
+    items.push(MenuItem {
+        id: PASTE_SELECTION.into(),
+        title: crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/clipboard/browser/terminal.clipboard.contribution#workbench.action.terminal.pasteSelection"), "Paste Selection into Active Terminal").into_owned(),
+        category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#terminalCategory"), "Terminal").into_owned()),
+        description: None,
+        when: Expr::deserialize(available),
+        precondition: Expr::deserialize(available),
+        source: None,
+    });
     let mut commands: Vec<MenuItem> = Vec::new();
     for extension in extensions {
         for command in contributed_commands(extension) {

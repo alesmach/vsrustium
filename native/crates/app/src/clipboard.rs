@@ -24,6 +24,18 @@ pub fn read_resources() -> Vec<PathBuf> {
     String::from_utf8_lossy(&data).split('\n').filter_map(file_path).collect()
 }
 
+/// terminal.clipboard.contribution.ts `paste`: the first of `readResources`, when it is a `file:` URI.
+pub fn first_file_resource() -> Option<PathBuf> {
+    let data = pasteboard::read_data(FILE_FORMAT)?;
+    String::from_utf8_lossy(&data).split('\n').next().and_then(file_path)
+}
+
+/// The clipboard's `code/file-list` as raw lines, URIs that are not files included.
+#[cfg(test)]
+pub(crate) fn write_resource_uris(uris: &[&str]) {
+    pasteboard::write_data(FILE_FORMAT, uris.join("\n").as_bytes());
+}
+
 /// `hasResources`.
 pub fn has_resources() -> bool {
     pasteboard::has(FILE_FORMAT)
@@ -183,6 +195,9 @@ mod tests {
         assert_eq!(super::read_resources(), paths);
         super::pasteboard::write_data(super::FILE_FORMAT, b"untitled:Untitled-1\nfile:///tmp/e");
         assert_eq!(super::read_resources(), [PathBuf::from("/tmp/e")]);
+        assert_eq!(super::first_file_resource(), None, "the terminal's paste takes only the first resource");
+        super::write_resources(&paths);
+        assert_eq!(super::first_file_resource(), Some(paths[0].clone()));
     }
 
     #[test]

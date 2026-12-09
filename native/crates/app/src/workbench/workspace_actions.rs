@@ -1,8 +1,10 @@
 //! workspaceActions.ts, windowActions.ts and editorActions.ts: Open, Open File, Open Folder, Open Workspace from
-//! File, Close Folder, Open Recent and Clear Recently Opened, with windowsMainService.ts `open` for what they pick.
+//! File, Close Folder, Open Recent and Clear Recently Opened, with windowsMainService.ts `open` for what they pick;
+//! workspaceCommands.ts `vscode.openFolder` and `vscode.newWindow` for extensions.
 
 use std::path::{Path, PathBuf};
 
+use config::workspace::UNTITLED_WORKSPACE_NAME;
 use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
 
@@ -41,12 +43,101 @@ impl Openable {
     }
 }
 
+/// windowsMainService.ts `IOpenConfiguration`: `forceNewWindow`, `forceReuseWindow`, `noRecentEntry`, `forceProfile`
+/// and `forceTempProfile` (as `profile`), and whether an extension asked (`OpenContext.API`) rather than a menu or
+/// dialog.
+#[derive(Clone, Default)]
+pub(super) struct OpenConfig {
+    pub force_new_window: bool,
+    pub force_reuse_window: bool,
+    pub no_recent_entry: bool,
+    pub profile: CliProfile,
+    pub api: bool,
+}
+
+impl OpenConfig {
+    /// `shouldOpenNewWindow` for folders: `forceNewWindow` unless `forceReuseWindow`, else
+    /// `window.openFoldersInNewWindow` `on`.
+    fn folders_in_new_window(&self, setting: &Value) -> bool {
+        match self.force_new_window || self.force_reuse_window {
+            true => self.force_new_window && !self.force_reuse_window,
+            false => setting == "on",
+        }
+    }
+
+    /// `shouldOpenNewWindow` for files: forced as folders are, else `window.openFilesInNewWindow` `on` or `off` outside
+    /// an extension development window; with `default` (or in one) an extension's files open in a new window except on
+    /// macOS, a menu's or dialog's in this one.
+    fn files_in_new_window(&self, setting: &Value, extension_development: bool) -> bool {
+        match self.force_new_window || self.force_reuse_window {
+            true => self.force_new_window && !self.force_reuse_window,
+            false if !extension_development && (setting == "on" || setting == "off") => setting == "on",
+            false => self.api && !cfg!(target_os = "macos"),
+        }
+    }
+
+    /// A window for `files` with the config's profile and recent entry.
+    fn window_request(&self, files: FilesToOpen) -> crate::WindowRequest {
+        crate::WindowRequest { files, profile: self.profile.clone(), no_recent_entry: self.no_recent_entry, ..crate::WindowRequest::default() }
+    }
+}
+
 impl Workbench {
     pub(super) fn register_workspace_commands(&mut self) {
-        self.commands.register("workbench.action.files.openFileFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::FileFolder, window, cx));
-        self.commands.register("workbench.action.files.openFile", |workbench, _, window, cx| workbench.pick_and_open(Pick::File, window, cx));
-        self.commands.register("workbench.action.files.openFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::Folder, window, cx));
-        self.commands.register("workbench.action.openWorkspace", |workbench, _, window, cx| workbench.pick_and_open(Pick::Workspace, window, cx));
+        self.commands.register("workbench.action.files.openFileFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::FileFolder, false, window, cx));
+        self.commands.register("workbench.action.files.openFile", |workbench, _, window, cx| workbench.pick_and_open(Pick::File, false, window, cx));
+        self.commands.register("workbench.action.files.openFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::Folder, false, window, cx));
+        self.commands.register("workbench.action.openWorkspace", |workbench, _, window, cx| workbench.pick_and_open(Pick::Workspace, false, window, cx));
+        // workspaceCommands.ts `vscode.openFolder`: `_files.windowOpen` of the uri and `filesToOpen`, without a uri
+        // `_files.pickFolderAndOpen`; a boolean argument is `forceNewWindow`.
+        self.commands.register("vscode.openFolder", |workbench, args, window, cx| {
+            let options = match args.get(1) {
+                Some(Value::Bool(force_new_window)) => serde_json::json!({ "forceNewWindow": force_new_window }),
+                Some(options) => options.clone(),
+                None => Value::Null,
+            };
+            let profile = CliProfile { name: options["forceProfile"].as_str().map(String::from), temp: options["forceTempProfile"] == true, ..CliProfile::default() };
+            let config = OpenConfig { force_new_window: options["forceNewWindow"] == true, force_reuse_window: options["forceReuseWindow"] == true, no_recent_entry: options["noRecentEntry"] == true, profile, api: true };
+            let Some(uri) = args.first().filter(|uri| uri.is_object()) else {
+                return workbench.pick_and_open(Pick::Folder, config.force_new_window, window, cx);
+            };
+            let user_data = cx.try_global::<crate::AppState>().map(|app| app.user_data.clone());
+            let mut openables = Vec::new();
+            let files = options["filesToOpen"].as_array().into_iter().flatten();
+            for (index, uri) in std::iter::once(uri).chain(files).enumerate() {
+                let uri = match crate::uri::Uri::from_json(uri) {
+                    Ok(uri) => uri,
+                    Err(error) => return Outcome::error(error),
+                };
+                openables.push(match uri.scheme.as_str() {
+                    // windowsMainService.ts `resolveOpenable`: the uri opens as what is on disk, a `fileUri` as a file.
+                    "file" if index == 0 => Openable::of(uri.fs_path().into()),
+                    // `forceOpenWorkspaceAsFile`: a workspace file among the files is a file, a folder still a folder.
+                    "file" => match Openable::of(uri.fs_path().into()) {
+                        Openable::Workspace(path) if !path.is_dir() => Openable::File(path),
+                        openable => openable,
+                    },
+                    // fileCommands.ts `openWindowCommand`: an untitled workspace is its file in `untitledWorkspacesHome`.
+                    "untitled" if index == 0 => match &user_data {
+                        Some(user_data) => Openable::Workspace(user_data.join("Workspaces").join(uri.path.trim_start_matches('/')).join(UNTITLED_WORKSPACE_NAME)),
+                        None => return Outcome::error("Unable to open an untitled workspace without a user data folder"),
+                    },
+                    // A folder of another scheme is a virtual workspace (milestone 25, port/ledger.md).
+                    _ => return Outcome::error(format!("Unable to open '{}': virtual workspaces are not supported yet", uri.to_string(false))),
+                });
+            }
+            workbench.open_window_with(openables, None, config, window, cx);
+            Outcome::done()
+        });
+        // workspaceCommands.ts `vscode.newWindow` -> windowsMainService.ts `openEmptyWindow`: an empty window, this one
+        // with `reuseWindow` (Close Folder's replacement, empty or not), else a new one.
+        self.commands.register("vscode.newWindow", |workbench, args, window, cx| {
+            if args.first().is_some_and(|options| options["reuseWindow"] == true) {
+                return workbench.relaunch(ShutdownReason::Load, None, FilesToOpen::default(), window, cx);
+            }
+            super::host::open_new_window(None, cx);
+            Outcome::done()
+        });
         self.commands.register("workbench.action.closeFolder", |workbench, _, window, cx| match workbench.workspace() {
             Some(_) => workbench.relaunch(ShutdownReason::Load, None, Default::default(), window, cx),
             None => Outcome::done(),
@@ -92,8 +183,8 @@ impl Workbench {
     }
 
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
-    /// opens with `forceNewWindow: false`.
-    fn pick_and_open(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    /// opens with the options' `forceNewWindow`, `false` from the menus.
+    fn pick_and_open(&mut self, pick: Pick, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let picked = self.pick_to_open(pick, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(paths) = picked.await else { return };
@@ -101,7 +192,7 @@ impl Workbench {
                 return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| {
-                workbench.open_window(paths.into_iter().map(Openable::of).collect(), None, false, window, cx);
+                workbench.open_window(paths.into_iter().map(Openable::of).collect(), None, force_new_window, window, cx);
             });
         })
         .detach();
@@ -114,14 +205,21 @@ impl Workbench {
     /// `window.openFoldersInNewWindow` `on`; the others get windows of their own. `at` is the files' line and column.
     /// Paths that do not exist show the "Path does not exist" box; returns whether anything opened.
     pub(super) fn open_window(&mut self, openables: Vec<Openable>, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.open_window_with(openables, at, OpenConfig { force_new_window, ..OpenConfig::default() }, window, cx)
+    }
+
+    /// `open_window` with the whole `OpenConfig`, as `vscode.openFolder` asks.
+    pub(super) fn open_window_with(&mut self, openables: Vec<Openable>, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // `doExtractPathsFromAPI` resolves every path before anything opens: a path on a host that is not allowed
+        // holds the whole request until its prompt is answered.
+        if let Some(refused) = openables.iter().position(|openable| !files::unc::is_unc_access_allowed(openable.path())) {
+            self.confirm_unc_host(openables, refused, at, config, window, cx);
+            return false;
+        }
         let mut opened = false;
         let mut files = FilesToOpen::default();
         let mut workspaces = Vec::new();
         for openable in openables {
-            if !files::unc::is_unc_access_allowed(openable.path()) {
-                self.confirm_unc_host(openable.path().to_path_buf(), at, force_new_window, window, cx);
-                continue;
-            }
             if !openable.path().exists() {
                 let detail = format!("The path '{}' does not exist on this computer.", path_label(openable.path(), None));
                 let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, "Path does not exist", Some(&detail), &["OK"], None, cx);
@@ -133,33 +231,35 @@ impl Workbench {
                 Openable::Workspace(path) => workspaces.push(path),
             }
         }
-        if !files.is_empty() {
+        if !files.is_empty() && !config.no_recent_entry {
             let entries = files.open.iter().map(|file| recently_opened::entry(RecentKind::File, &file.path, None)).collect();
             recently_opened::add(&mut self.shared_storage.lock().unwrap(), entries);
             self.recently_opened_changed(window, cx);
         }
         let mut files = Some(files).filter(|files| !files.is_empty());
-        let mut folder_in_new_window = force_new_window || self.setting("window.openFoldersInNewWindow") == "on";
-        let files_in_new_window = force_new_window || self.setting("window.openFilesInNewWindow") == "on";
+        let mut folder_in_new_window = config.folders_in_new_window(&self.setting("window.openFoldersInNewWindow"));
+        let files_in_new_window = config.files_in_new_window(&self.setting("window.openFilesInNewWindow"), self.development.is_some());
         if workspaces.is_empty()
             && let Some(files) = files.take()
         {
             match files_in_new_window {
-                true => super::host::open_command_line_window(None, files, CliProfile::default(), cx),
+                true => super::host::open_window_request(None, config.window_request(files), cx),
                 false => self.open_command_line_files(files, None, window, cx),
             }
         }
         let current = self.workspace_location();
         for path in workspaces {
             // A workspace already open in this window is focused, not opened again.
-            if Some(&path) == current.as_ref() {
+            if current.as_deref().is_some_and(|current| super::host::same_location(current, &path)) {
                 if let Some(files) = files.take() {
                     self.open_command_line_files(files, None, window, cx);
                 }
-            } else if folder_in_new_window {
-                super::host::open_command_line_window(Some(path), files.take().unwrap_or_default(), CliProfile::default(), cx);
+            } else if folder_in_new_window || super::host::window_on(&path, Some(window.window_handle()), cx).is_some() {
+                // `doOpen`: a window already on the workspace takes the files and comes to the front, even when this
+                // one would be reused.
+                super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
             } else {
-                self.relaunch(ShutdownReason::Load, Some(path), files.take().unwrap_or_default(), window, cx);
+                self.relaunch_with(ShutdownReason::Load, Some(path), files.take().unwrap_or_default(), &config, window, cx);
             }
             folder_in_new_window = true;
         }
@@ -167,9 +267,11 @@ impl Workbench {
         opened
     }
 
-    /// windowsMainService.ts `onUNCHostNotAllowed`: Allow opens the path with its host allowed for this session, and
-    /// with the checkbox in `security.allowedUNCHosts` too; Learn More shows the dialog again.
-    fn confirm_unc_host(&mut self, path: PathBuf, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// windowsMainService.ts `onUNCHostNotAllowed` for `openables[refused]`: Allow opens the whole request with the
+    /// host allowed for this session, and with the checkbox in `security.allowedUNCHosts` too; Cancel opens the rest
+    /// without it; Learn More shows the dialog again.
+    fn confirm_unc_host(&self, mut openables: Vec<Openable>, refused: usize, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let path = openables[refused].path().to_path_buf();
         let host = files::unc::unc_host(&path.to_string_lossy().replace('/', "\\")).unwrap_or_default().to_owned();
         let message = format!("The host '{host}' was not found in the list of allowed hosts. Do you want to allow it anyway?");
         let detail = format!("The path '{}' uses a host that is not allowed. Unless you trust the host, you should press 'Cancel'", path_label(&path, None));
@@ -179,9 +281,24 @@ impl Workbench {
                 let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &["Allow", "Learn More", "Cancel"], Some(&checkbox), cx)) else { return };
                 let Ok((button, permanently)) = answer.await else { return };
                 match button {
-                    0 => break drop(workbench.update_in(cx, |workbench, window, cx| workbench.allow_unc_host(&host, permanently, Openable::of(path), at, force_new_window, window, cx))),
+                    0 => {
+                        // `doResolveFilePath` again with the host allowed: a folder on it is a folder, the refused
+                        // path or any other on the host. Only that check needed the host, so the request's other roles
+                        // (a workspace file among the files) stay.
+                        for openable in &mut openables {
+                            if let Openable::File(path) = openable
+                                && path.is_dir()
+                            {
+                                *openable = Openable::Workspace(path.clone());
+                            }
+                        }
+                        break drop(workbench.update_in(cx, |workbench, window, cx| workbench.allow_unc_host(&host, permanently, openables, at, config, window, cx)));
+                    }
                     1 => drop(cx.update(|_, cx| cx.open_url("https://aka.ms/vscode-windows-unc"))),
-                    _ => break,
+                    _ => {
+                        openables.remove(refused);
+                        break drop(workbench.update_in(cx, |workbench, window, cx| workbench.open_window_with(openables, at, config, window, cx)));
+                    }
                 }
             }
         })
@@ -189,7 +306,7 @@ impl Workbench {
     }
 
     /// window.ts `vscode:configureAllowedUNCHost` for the permanent allow, Windows only.
-    fn allow_unc_host(&mut self, host: &str, permanently: bool, openable: Openable, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn allow_unc_host(&mut self, host: &str, permanently: bool, openables: Vec<Openable>, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
         files::unc::add_unc_host_to_allowlist(host);
         if permanently && cfg!(windows) {
             let mut hosts: Vec<Value> = self.setting("security.allowedUNCHosts").as_array().cloned().unwrap_or_default();
@@ -198,7 +315,7 @@ impl Workbench {
                 self.update_user_setting("security.allowedUNCHosts", Value::Array(hosts));
             }
         }
-        self.open_window(vec![openable], at, force_new_window, window, cx);
+        self.open_window_with(openables, at, config, window, cx);
     }
 
     /// windowActions.ts `OpenRecentAction`: the recent folders and workspaces, then the recent files.
@@ -342,3 +459,6 @@ pub fn split_recent_label(label: &str) -> (String, String) {
         None => (trimmed.to_string(), ".".to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests;

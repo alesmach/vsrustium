@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use exthost::scan::ScannedExtension;
 use files::glob::{Options, match_pattern};
 
+use crate::extension_point_messages::join_path;
+
 /// notebookCommon.ts `NOTEBOOK_DISPLAY_ORDER`.
 pub const DISPLAY_ORDER: [&str; 9] = ["application/json", "application/javascript", "text/html", "image/svg+xml", "text/latex", "text/markdown", "image/png", "image/jpeg", "text/plain"];
 
@@ -45,7 +47,7 @@ pub fn renderers(extensions: &[ScannedExtension]) -> Vec<Renderer> {
             };
             renderers.push(Renderer {
                 id: id.to_owned(),
-                entrypoint: extension.location.join(path),
+                entrypoint: join_path(&extension.location, path),
                 extends,
                 mime_types: contribution["mimeTypes"].as_array().into_iter().flatten().filter_map(|mime| mime.as_str()).map(str::to_owned).collect(),
                 has_dependencies: contribution["dependencies"].as_array().is_some_and(|list| !list.is_empty()) || contribution["optionalDependencies"].as_array().is_some_and(|list| !list.is_empty()),
@@ -67,8 +69,8 @@ pub fn static_preloads(extensions: &[ScannedExtension]) -> Vec<StaticPreload> {
         }
         for contribution in extension.description["contributes"]["notebookPreload"].as_array().into_iter().flatten() {
             let (Some(view_type), Some(entrypoint)) = (contribution["type"].as_str(), contribution["entrypoint"].as_str()) else { continue };
-            let roots = contribution["localResourceRoots"].as_array().into_iter().flatten().filter_map(|root| root.as_str()).map(|root| extension.location.join(root)).collect();
-            preloads.push(StaticPreload { view_type: view_type.to_owned(), entrypoint: extension.location.join(entrypoint), roots });
+            let roots = contribution["localResourceRoots"].as_array().into_iter().flatten().filter_map(|root| root.as_str()).map(|root| join_path(&extension.location, root)).collect();
+            preloads.push(StaticPreload { view_type: view_type.to_owned(), entrypoint: join_path(&extension.location, entrypoint), roots });
         }
     }
     preloads
@@ -184,5 +186,39 @@ mod tests {
         let mut order: Vec<String> = ["text/html", "image/png", "text/plain"].map(String::from).to_vec();
         prioritize_mime(&mut order, "text/plain", &["text/html", "text/plain"]);
         assert_eq!(order, ["image/png", "text/plain", "text/html"]);
+    }
+
+    #[test]
+    fn entrypoints_and_roots_resolve_their_dot_segments() {
+        // notebookOutputRenderer.ts joins them with `joinPath`. The markdown renderer's `./notebook-out/index.js` kept as
+        // it is put a `.` segment in its own resource root, so the webview's request for the resolved path was refused.
+        let extension = ScannedExtension {
+            id: "test.ext".into(),
+            location: "/ext".into(),
+            description: serde_json::json!({
+                "enabledApiProposals": ["contribNotebookStaticPreloads"],
+                "contributes": {
+                    "notebookRenderer": [
+                        { "id": "r", "entrypoint": "./notebook-out/index.js", "mimeTypes": ["text/markdown"] },
+                        { "id": "e", "entrypoint": { "extends": "r", "path": "./out/../dist/e.js" }, "mimeTypes": [] }
+                    ],
+                    "notebookPreload": [{ "type": "jupyter-notebook", "entrypoint": "./preload/p.js", "localResourceRoots": ["./media"] }]
+                }
+            }),
+        };
+        let path = |parts: &[&str]| parts.iter().fold(PathBuf::from("/ext"), |path, part| path.join(part)).to_string_lossy().into_owned();
+        let shown = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let renderers = renderers(std::slice::from_ref(&extension));
+        assert_eq!(renderers.iter().map(|renderer| shown(&renderer.entrypoint)).collect::<Vec<_>>(), [path(&["notebook-out", "index.js"]), path(&["dist", "e.js"])]);
+        let preloads = static_preloads(std::slice::from_ref(&extension));
+        assert_eq!(shown(&preloads[0].entrypoint), path(&["preload", "p.js"]));
+        assert_eq!(preloads[0].roots.iter().map(shown).collect::<Vec<_>>(), [path(&["media"])]);
+        // The roots as the notebook editor gives its webview, and the dot-free paths the webview asks for.
+        let folders: Vec<PathBuf> = renderers.iter().map(|renderer| &renderer.entrypoint).chain(preloads.iter().map(|preload| &preload.entrypoint)).filter_map(|entrypoint| entrypoint.parent().map(PathBuf::from)).collect();
+        let roots = crate::webview::file_roots(&folders);
+        for request in ["/ext/notebook-out/index.js", "/ext/dist/e.js", "/ext/preload/p.js"] {
+            let resource = files::Resource { scheme: "file".into(), authority: String::new(), path: request.into(), query: String::new() };
+            assert!(crate::webview::is_contained(&resource, &roots), "{request} is outside {folders:?}");
+        }
     }
 }
