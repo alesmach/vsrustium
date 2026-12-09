@@ -203,7 +203,7 @@ impl Workbench {
             .map(|(index, mark)| {
                 let (start, end) = (Position::new(mark.line, mark.columns.start), Position::new(mark.line, mark.columns.end));
                 let content = PartContent::Markdown(vec![serde_json::json!({ "value": mark.message })]);
-                Part { participant: Participant::Markdown, ordinal: 1000 + index, start, end, content, source: None }
+                Part { participant: Participant::Markdown, ordinal: 1000 + index, start, end, content, source: None, copy_content: None }
             })
             .collect()
     }

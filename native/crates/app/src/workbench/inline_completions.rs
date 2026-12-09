@@ -874,7 +874,7 @@ impl Workbench {
             return Vec::new();
         }
         let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-        vec![Part { participant: Participant::InlineCompletions, ordinal: 0, start, end, content: PartContent::InlineCompletions, source: None }]
+        vec![Part { participant: Participant::InlineCompletions, ordinal: 0, start, end, content: PartContent::InlineCompletions, source: None, copy_content: None }]
     }
 
     /// hoverParticipant.ts `suggestHoverAnchor` for `CONTENT_EMPTY`: the empty area after line `line` anchors at

@@ -77,6 +77,7 @@ impl Workbench {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[Keybindings] {error}"),
         };
+        watcher.on_error(self.watch_errors.clone());
         self.keybindings.watcher = Some(watcher);
         self.watch_user_keybindings();
         cx.spawn(async move |workbench, cx| {
@@ -555,6 +556,8 @@ impl Workbench {
         };
         context.insert("workbenchState".into(), json!(workbench_state));
         context.insert("workspaceFolderCount".into(), json!(self.workspace().map_or(0, |workspace| workspace.folders.len())));
+        // virtualWorkspace.ts `hasVirtualWorkspaceContent`: the port's folders and workspace files are on disk.
+        context.insert("workspaceHasVirtualContent".into(), json!(false));
         context.insert("resourceSelectedForCompare".into(), json!(self.resource_to_compare.is_some()));
         // RemoteNameContext of a local window.
         context.insert("remoteName".into(), json!(""));
@@ -597,6 +600,12 @@ impl Workbench {
             }
             self.webview_editor_context(&mut context);
             self.insert_diff_editor_context(&mut context);
+            // diffEditorEditors.ts: set on the side's editor widget focus, cleared on its blur.
+            if let Some(diff) = self.editors.active_diff().filter(|diff| diff.custom.is_none()) {
+                let widget_focused = context["editorFocus"] == json!(true);
+                context.insert("isInDiffLeftEditor".into(), json!(widget_focused && diff.original_focused));
+                context.insert("isInDiffRightEditor".into(), json!(widget_focused && !diff.original_focused));
+            }
             self.insert_multi_diff_editor_context(&mut context, window);
             self.insert_merge_editor_context(&mut context, window);
             // The port opens only files, never untitled editors (editorGroupView.ts).

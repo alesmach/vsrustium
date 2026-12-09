@@ -292,6 +292,7 @@ mod workspace_actions;
 mod workspace_editing;
 mod workspace_trust_editor;
 mod workspace_trust_view;
+mod workspace_watcher;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -426,6 +427,8 @@ pub struct Workbench {
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
     text_files: text_files::TextFiles,
+    /// fileService.ts `onDidWatchError` (workbench/workspace_watcher.rs `watch_errors`).
+    pub(crate) watch_errors: files::watcher::OnError,
     settings_watcher: configuration::SettingsWatcher,
     find: find_widget::FindWidget,
     /// The line and whether on its folding control a press may toggle a fold (folding.ts `mouseDownInfo`).
@@ -847,6 +850,7 @@ impl Workbench {
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
             text_files: Default::default(),
+            watch_errors: workspace_watcher::watch_errors(cx),
             settings_watcher: Default::default(),
             find: find_widget::FindWidget::new(cx),
             fold_mouse_down: None,
@@ -1033,6 +1037,7 @@ impl Workbench {
         workbench.register_save_conflict_commands();
         workbench.register_cancel_operation_command();
         workbench.register_large_file_commands();
+        workbench.register_workspace_watcher_commands();
         workbench.register_media_preview_commands();
         workbench.register_image_carousel_commands();
         workbench.register_release_notes_commands();
@@ -1695,7 +1700,7 @@ impl Workbench {
             let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
-                .child(self.action_hover(title, command, hover))
+                .child(self.composite_hover(title, command, hover))
                 .relative()
                 .children(self.container_activity_badge(command))
                 .when(view.is_some(), |icon| icon.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))));
@@ -1779,7 +1784,7 @@ impl Workbench {
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
         let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
-        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", self.codicon_svg("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
+        Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", self.codicon_svg("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast

@@ -33,6 +33,7 @@ fn threads_follow_the_host_and_reveal_their_range(cx: &mut TestAppContext) {
     request("$deleteCommentThread", vec![json!(1), json!(7)], cx);
     request("$unregisterCommentController", vec![json!(1)], cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.comments.controllers.is_empty()));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.comments_view_registered()), "the view stays registered");
 }
 
 /// commentsTreeViewer.ts rows in a pane (modernUI padding.css): 4px in from the pane's edges, the thread's contents
