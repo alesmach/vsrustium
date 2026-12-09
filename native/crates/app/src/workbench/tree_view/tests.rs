@@ -28,7 +28,7 @@ fn workbench_with<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<W
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
-        workbench.set_tree_views(&[extension]);
+        workbench.set_tree_views(&[extension], cx);
         workbench
     });
     drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx)));

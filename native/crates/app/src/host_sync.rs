@@ -516,9 +516,9 @@ impl HostSync {
 
     /// mainThreadWorkspace.ts `_onDidChangeWorkspace`: the session's search folders, then `$acceptWorkspaceData`.
     pub fn send_workspace_data(&self, workspace: &config::workspace::Workspace) {
-        let folders: Vec<Value> = workspace.folders.iter().map(|folder| Value::String(folder.path.to_string_lossy().into_owned())).collect();
-        self.send("workbench", "setWorkspaceFolders", folders);
-        self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![exthost::session::workspace_data_of(workspace)]);
+        let data = exthost::session::workspace_data_of(workspace);
+        self.send("workbench", "setWorkspaceFolders", data["folders"].as_array().cloned().expect("workspace_data_of lists the folders"));
+        self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![data]);
         self.send_workspace_folder_locations(workspace);
     }
 
@@ -539,8 +539,8 @@ impl HostSync {
             return;
         }
         for folder in &workspace.folders {
-            let uri = exthost::scan::file_uri(&folder.path);
-            let name = folder.path.file_name().map_or_else(|| folder.path.to_string_lossy(), |name| name.to_string_lossy());
+            let uri = exthost::session::folder_uri(folder);
+            let name = folder.fs_path().file_name().map_or_else(|| folder.fs_path().to_string_lossy(), |name| name.to_string_lossy());
             self.send("ExtHostWorkspace", "$acceptWorkspaceFolderLocations", vec![json!([{ "folder": uri, "locations": [{ "uri": uri, "name": name }] }])]);
         }
     }

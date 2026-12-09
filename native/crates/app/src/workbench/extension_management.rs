@@ -665,7 +665,7 @@ impl Workbench {
             Ok(themes) => self.color_themes = themes,
             Err(error) => eprintln!("[extensions] reading color themes: {error:#}"),
         }
-        self.set_tree_views(&running);
+        self.set_tree_views(&running, cx);
         crate::extension_point_messages::report(&running);
         self.host.set_running_extensions(&running);
         self.extensions = running;

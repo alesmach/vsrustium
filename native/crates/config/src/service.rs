@@ -116,7 +116,9 @@ impl Settings {
         let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
-        let folders: Vec<PathBuf> = settings.workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
+        // `FolderConfiguration` reads a folder's files through the file service: a folder of another scheme has no
+        // provider yet, so no layer, the empty model upstream reads (`local_path`).
+        let folders: Vec<PathBuf> = settings.workspace.iter().flat_map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf)).collect();
         settings.configuration.folders = folders.into_iter().map(|folder| (folder.clone(), settings.load_folder(&folder))).collect();
         settings.configuration.workspace = settings.load_workspace();
         settings.configuration.layers_changed();
@@ -163,7 +165,7 @@ impl Settings {
     /// layers read for `workspace`, a folder's with the scopes of its new workbench state.
     pub fn set_workspace(&mut self, workspace: Workspace) -> Change {
         let before = self.configuration.clone();
-        let folders: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
+        let folders: Vec<PathBuf> = workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect();
         self.workspace = Some(workspace);
         self.configuration.has_workspace = true;
         self.configuration.folders = folders.into_iter().map(|folder| (folder.clone(), self.load_folder(&folder))).collect();
@@ -187,7 +189,7 @@ impl Settings {
     fn set_workspace_folders(&mut self, folders: Vec<crate::workspace::WorkspaceFolder>) -> Change {
         let Some(workspace) = self.workspace.as_mut() else { return Change::default() };
         workspace.folders = folders;
-        let paths: Vec<PathBuf> = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
+        let paths: Vec<PathBuf> = workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect();
         let mut old = std::mem::take(&mut self.configuration.folders);
         let mut changes: Vec<Change> = old.iter().filter(|(folder, _)| !paths.contains(folder)).map(|(_, model)| compare(Some(model), None)).collect();
         for path in paths {
@@ -447,9 +449,10 @@ impl Settings {
         self.workspace.as_ref().and_then(|workspace| workspace.file.as_deref())
     }
 
-    /// The folder of `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds it.
+    /// The folder of `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds it, when it is on the local
+    /// disk: a folder of another scheme has its files behind its file system provider.
     fn folder_of(&self, resource: Option<&Path>) -> Option<&Path> {
-        Some(self.workspace.as_ref()?.folder_of(resource?)?.path.as_path())
+        self.workspace.as_ref()?.folder_of(resource?)?.local_path()
     }
 
     /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.
@@ -1216,5 +1219,37 @@ mod tests {
 
         fixture.settings.update_workspace_trust(true);
         assert_eq!(value(&fixture, "configurationEditing.service.restrictedSetting"), Some(json!("folder")));
+    }
+
+    /// workspace.ts `IWorkspaceFolder` of another scheme: its files are behind its file system provider, so the
+    /// folder at the same path on disk gives no settings layer, no watched files and no settings file to create, when
+    /// the folders are loaded, replaced (`set_workspace`) or changed (`set_workspace_folders`).
+    #[test]
+    fn a_folder_of_another_scheme_is_not_read_from_the_disk() {
+        let vfs = |root: &Path| crate::workspace::WorkspaceFolder::new(crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&root.join("vfs").to_string_lossy()).path, "", "").unwrap(), "vfs".into());
+        let file = |root: &Path| crate::workspace::WorkspaceFolder::file(root.join("folder"), "folder".into());
+        let workspace = |root: &Path| Workspace { file: Some(root.join("w.code-workspace")), folders: vec![vfs(root), file(root)], transient: false };
+        let mut fixture = Fixture::with_workspace("vfs-folder", |root| Some(workspace(root)));
+        let root = fixture.root.clone();
+        std::fs::create_dir_all(root.join("vfs/.vscode")).unwrap();
+        std::fs::write(root.join("vfs/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+        std::fs::create_dir_all(root.join("folder/.vscode")).unwrap();
+        std::fs::write(root.join("folder/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+        let in_vfs = root.join("vfs/a.txt");
+        let read = |settings: &Settings, resource: &Path| settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(resource), ..Overrides::default() });
+        let check = |settings: &Settings, when: &str| {
+            assert_eq!(read(settings, &root.join("folder/a.txt")), Some(json!(true)), "{when}: the file folder's layer");
+            assert_eq!(read(settings, &in_vfs), Some(json!(false)), "{when}: no layer from the disk under the vfs folder's path");
+            assert!(!settings.watched_files().iter().any(|path| path.starts_with(root.join("vfs"))), "{when}: none of its files watched");
+            assert_eq!(settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&in_vfs)), None, "{when}: no folder settings file");
+        };
+        fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(workspace(&root)));
+        check(&fixture.settings, "loaded");
+        fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), None);
+        fixture.settings.set_workspace(workspace(&root));
+        check(&fixture.settings, "set_workspace");
+        fixture.settings.set_workspace_folders(vec![file(&root)]);
+        fixture.settings.set_workspace_folders(vec![file(&root), vfs(&root)]);
+        check(&fixture.settings, "set_workspace_folders");
     }
 }

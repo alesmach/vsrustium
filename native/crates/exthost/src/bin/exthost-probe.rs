@@ -56,8 +56,7 @@ fn main() -> anyhow::Result<()> {
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&described), user_data.join("User"), workspace.clone())));
     session.configuration = Some(MainThreadConfiguration::new(settings.clone(), false));
     if let Some(workspace) = &workspace {
-        let folders = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
-        session.workspace = Some(MainThreadWorkspace::new(folders, settings, paths.app_root, waker));
+        session.workspace = Some(MainThreadWorkspace::new(workspace.folders.clone(), settings, paths.app_root, waker));
     }
     session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
     let started_ms = started.elapsed().as_secs_f64() * 1000.0;

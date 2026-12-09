@@ -60,3 +60,22 @@ fn resolve_paste_file_data_answers_the_files_bytes() {
     std::fs::remove_file(&file).unwrap();
     assert_eq!(reply, Ok(Reply::Buffer(b"pasted bytes".to_vec())));
 }
+
+/// mainThreadWorkspace.ts `_onDidChangeWorkspace`: a folder change reaches the session's search folders.
+#[test]
+fn workspace_folders_sent_by_the_workbench_become_the_sessions_search_folders() {
+    let root = std::env::temp_dir();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), root.join("User"), None)));
+    let inbox = Inbox::default();
+    let waker = inbox.waker();
+    let (host, _peer) = ExtensionHost::silent(inbox);
+    let mut session = Session::new(host);
+    session.workspace = Some(exthost::main_thread_workspace::MainThreadWorkspace::new(Vec::new(), settings, std::path::Path::new("/app"), waker));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(root.clone(), "1.148.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    let mut main_thread = WorkbenchMainThread { requests: futures::channel::mpsc::unbounded().0, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+
+    crate::host_sync::HostSync::new(sender).send_workspace_data(&config::workspace::Workspace::folder(root.clone()));
+    exthost::main_thread::MainThread::flush(&mut main_thread, &mut session);
+    assert_eq!(session.workspace.as_ref().unwrap().file_folders(), [root]);
+}

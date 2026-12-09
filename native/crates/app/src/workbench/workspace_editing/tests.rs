@@ -81,9 +81,11 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(folder_names(cx), ["a", "B"]);
     let overrides = config::configuration::Overrides { resource: Some(&dir.join("b/x.txt")), ..Default::default() };
     assert_eq!(settings.lock().unwrap().get_value(Some("files.trimFinalNewlines"), &overrides), Some(json!(true)), "the added folder's settings apply");
-    let sent: Vec<_> = messages.try_iter().filter(|message| message.method == "$acceptWorkspaceData").collect();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].args[0]["folders"][1]["name"], "B");
+    let sent: Vec<_> = messages.try_iter().filter(|message| matches!(message.method, "$acceptWorkspaceData" | "setWorkspaceFolders")).collect();
+    let [search_folders, data] = &sent[..] else { panic!("one folder update for the session, one for the host: {}", sent.len()) };
+    assert_eq!(data.args[0]["folders"][1]["name"], "B");
+    let delivered: Vec<_> = search_folders.args.iter().filter_map(exthost::session::folder_of_data).collect();
+    assert_eq!(delivered, workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.clone()), "the session's search folders are the workspace's");
 
     let removed = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), false, window, cx));
     assert_eq!(removed, Ok(()));
@@ -142,7 +144,7 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     cx.run_until_parked();
     let (file, folders, title) = workbench.read_with(cx, |workbench, _| {
         let workspace = workbench.workspace().unwrap();
-        (workspace.file.clone(), workspace.folders.iter().map(|folder| folder.path.clone()).collect::<Vec<_>>(), workbench.window_title())
+        (workspace.file.clone(), workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect::<Vec<_>>(), workbench.window_title())
     });
     let untitled = file.expect("the window entered a workspace");
     assert!(untitled.starts_with(user_data.join("Workspaces")), "{}", untitled.display());
@@ -195,4 +197,122 @@ fn a_new_workspace_keeps_the_window_profile(cx: &mut TestAppContext) {
     handle.update(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx)).unwrap();
     cx.run_until_parked();
     assert_eq!(profile_of(&target, cx).as_deref(), Some("Work"));
+}
+
+/// A workspace whose first folder is of another scheme (`vscode-vfs`) at a local path holding the files a disk reader
+/// would find there, and a `file` folder holding the same files.
+fn workbench_with_a_vfs_folder<'a>(name: &str, cx: &'a mut TestAppContext) -> (std::path::PathBuf, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-vfs-folder-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    for folder in ["vfs", "folder"] {
+        std::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
+        std::fs::create_dir_all(dir.join(folder).join("sub")).unwrap();
+        std::fs::write(dir.join(folder).join("sub/marker.json"), "{}").unwrap();
+        std::fs::write(dir.join(folder).join(".vscode/extensions.json"), json!({ "recommendations": [format!("pub.{folder}")] }).to_string()).unwrap();
+    }
+    let tasks = json!({ "version": "2.0.0", "tasks": [{ "label": "ws", "type": "shell", "command": "echo" }] });
+    std::fs::write(dir.join("w.code-workspace"), json!({ "folders": [], "tasks": tasks }).to_string()).unwrap();
+    let uri = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&dir.join("vfs").to_string_lossy()).path, "", "").unwrap();
+    let folders = vec![config::workspace::WorkspaceFolder::new(uri, "vfs".into()), config::workspace::WorkspaceFolder::file(dir.join("folder"), "folder".into())];
+    let workspace = Workspace { file: Some(dir.join("w.code-workspace")), folders, transient: false };
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.run_until_parked();
+    (dir, workbench, cx)
+}
+
+/// A folder of another scheme is read by its file system provider (none here), never from the disk at its path:
+/// search, quick open's relative paths, the terminal and file dialog folders, debug and tasks, and the folder's
+/// extension recommendations take the `file` folder only (searchService.ts by scheme, historyService.ts
+/// `getLastActiveWorkspaceRoot(Schemas.file)`, workspaceExtensionsConfig.ts through the file service).
+#[gpui::test]
+fn disk_readers_leave_out_a_folder_of_another_scheme(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("readers", cx);
+    let folder = dir.join("folder");
+    let query = crate::search_editor::SearchConfiguration { query: "x".into(), ..Default::default() };
+    let searched = workbench.read_with(cx, |workbench, _| workbench.text_query(&query).unwrap().folder_queries.into_iter().map(|folder_query| folder_query.folder).collect::<Vec<_>>());
+    assert_eq!(searched, [folder.clone()], "ripgrep runs in the file folder only");
+    let read = workbench.read_with(cx, |workbench, _| {
+        let picks = crate::anything_quick_access::file_picks(&[], &crate::fuzzy_scorer::prepare_query("sub/marker.json"), &[], workbench.workspace(), "/home", &mut Default::default());
+        let recommended: Vec<String> = workbench.extensions_configs().into_iter().flat_map(|config| config.recommendations.unwrap_or_default()).collect();
+        (workbench.search_folders(), picks.into_iter().map(|pick| pick.path).collect::<Vec<_>>(), workbench.terminal_cwd_without_setting(), workbench.terminal_initial_cwd(), workbench.default_file_path(), workbench.workspace_folders(), recommended)
+    });
+    let (search_folders, picks, terminal_cwd, initial_cwd, dialog_path, debug_folders, recommended) = read;
+    assert_eq!(search_folders, [folder.clone()], "search results group under the file folder only");
+    assert_eq!(picks, [folder.join("sub/marker.json")], "a relative path is looked up in the file folder only");
+    assert_eq!((terminal_cwd, initial_cwd), (folder.clone(), folder.clone()), "the terminal cwd is the first file folder");
+    assert_eq!(dialog_path, folder, "a file dialog starts in the file folder");
+    assert_eq!(debug_folders, [dir.join("folder")], "debug lists the file folder only");
+    assert_eq!(recommended, ["pub.folder"], "extensions.json of the file folder only");
+    let task_folders: Vec<_> = workbench.update(cx, |workbench, _| workbench.configured_tasks().into_iter().map(|task| task.workspace_folder).collect());
+    assert_eq!(task_folders, [Some(folder)], "the workspace file's task gets the file folder only");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `fileService.watch` routes a folder by scheme, so no disk watcher covers a folder of another scheme: a clean model
+/// under its path does not follow the disk while the file folder's does; once visible, the file is outside every
+/// folder, so it gets a watch of its own (editorService.ts `handleVisibleEditorsChange`).
+#[gpui::test]
+fn a_folder_of_another_scheme_is_not_watched_on_the_disk(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("watch", cx);
+    let (in_vfs, in_folder) = (dir.join("vfs/a.txt"), dir.join("folder/a.txt"));
+    for file in [&in_vfs, &in_folder] {
+        std::fs::write(file, "one").unwrap();
+    }
+    cx.executor().allow_parking();
+    workbench.update(cx, |workbench, cx| workbench.start_file_watcher(cx));
+    // `editors_changed` follows the draw; its text file part is run here.
+    let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.to_path_buf(), true, window, cx));
+        workbench.update(cx, |workbench, _| workbench.text_files_editors_changed());
+    };
+    let text = |path: &Path, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", path).unwrap().document().lines.join("\n"));
+    let wait_for = |path: &Path, expected: &str, cx: &mut gpui::VisualTestContext| {
+        for _ in 0..100 {
+            cx.run_until_parked();
+            if text(path, cx) == expected {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    };
+    open(&in_vfs, cx);
+    open(&in_folder, cx);
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for file in [&in_vfs, &in_folder] {
+        std::fs::write(file, "two").unwrap();
+    }
+    assert!(wait_for(&in_folder, "two", cx), "the file folder is watched");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(text(&in_vfs, cx), "one", "no watcher on the disk under the vfs folder's path");
+
+    open(&in_vfs, cx);
+    // The watch itself, not a reload: a single-file watch reports its file as `a.txt/` (files::watcher `covers`
+    // joins an empty relative path), so a file outside the folders does not reload yet, for a file folder too.
+    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
+    assert_eq!(watched, [in_vfs], "the visible file under the vfs folder's path is watched alone");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// startupPage.ts `tryOpenWalkthroughForFolder` compares the stored folder with the first folder's `uri.toString()`:
+/// a walkthrough left for a local folder does not continue in a `vscode-vfs` folder at the same path.
+#[gpui::test]
+fn a_walkthrough_restores_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("walkthrough", cx);
+    let vfs = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders[0].uri().to_string(false));
+    let restores = |folder: String, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.profile_storage.lock().unwrap().set("workbench.welcomePage.restorableWalkthroughs", json!({ "folder": folder }).to_string());
+            workbench.open_restored_walkthrough(window, cx)
+        })
+    };
+    assert!(!restores(crate::editor_history::file_uri_string(&dir.join("vfs")), cx), "the local folder at the same path is another folder");
+    assert!(restores(vfs, cx), "the vscode-vfs folder's own URI");
+    std::fs::remove_dir_all(dir).unwrap();
 }

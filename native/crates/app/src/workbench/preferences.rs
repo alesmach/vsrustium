@@ -118,7 +118,7 @@ impl Workbench {
                 let Some(index) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_u64()) else { return };
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
                     let workspace = workbench.settings.lock().unwrap().workspace.clone();
-                    let folder = workspace.and_then(|workspace| workspace.folders.get(index as usize).map(|folder| folder.path.clone()));
+                    let folder = workspace.and_then(|workspace| workspace.folders.get(index as usize).map(|folder| folder.fs_path().to_path_buf()));
                     let outcome = workbench.open_settings_json(Target::WorkspaceFolder, folder.as_deref(), OpenSettingsOptions::default(), window, cx);
                     super::quick_access::show_failure("Preferences: Open Folder Settings (JSON)".into(), outcome, window, cx);
                 });
@@ -135,7 +135,7 @@ impl Workbench {
                 .spawn(async move {
                     let index = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_u64()).map(|index| index as usize);
                     let folder = index.and_then(|index| Some((index, folders.get(index)?)));
-                    let folder = folder.map_or(Value::Null, |(index, folder)| json!({ "uri": crate::editor::uri_value("file", &folder.path), "name": folder.name, "index": index }));
+                    let folder = folder.map_or(Value::Null, |(index, folder)| json!({ "uri": crate::editor::uri_value("file", folder.fs_path()), "name": folder.name, "index": index }));
                     let _ = sender.send(Ok(folder));
                 })
                 .detach();
@@ -342,7 +342,7 @@ impl Workbench {
             .iter()
             .enumerate()
             .map(|(handle, folder)| {
-                let parent = folder.path.parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
+                let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                 let description = (parent != folder.name).then_some(parent);
                 Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, pickable: true, ..Item::default() })
             })

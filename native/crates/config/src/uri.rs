@@ -28,6 +28,12 @@ impl Uri {
         file_uri(path, cfg!(windows))
     }
 
+    /// `URI.file`, which throws for a path of four or more leading slashes: the authority is empty and the path starts
+    /// with `//`.
+    pub fn try_file(path: &str) -> Result<Uri, String> {
+        try_file_uri(path, cfg!(windows))
+    }
+
     /// `fsPath`.
     pub fn fs_path(&self) -> String {
         fs_path(&self.scheme, &self.authority, &self.path)
@@ -144,6 +150,10 @@ impl Uri {
 }
 
 fn file_uri(path: &str, windows: bool) -> Uri {
+    try_file_uri(path, windows).expect("URI.file of a path without four leading slashes")
+}
+
+fn try_file_uri(path: &str, windows: bool) -> Result<Uri, String> {
     let path = if windows { path.replace('\\', "/") } else { path.to_owned() };
     let (authority, path) = match path.strip_prefix("//") {
         Some(rest) => match rest.find('/') {
@@ -152,7 +162,7 @@ fn file_uri(path: &str, windows: bool) -> Uri {
         },
         None => ("", path.as_str()),
     };
-    Uri::new("file", authority, path, "", "").expect("URI.file: the authority is split off, so the path starts with one slash")
+    Uri::new("file", authority, path, "", "")
 }
 
 /// `uriToFsPath` without `keepDriveLetterCasing`, as the `fsPath` getter: a `file` URI's authority is a UNC host, a
@@ -167,7 +177,7 @@ pub fn json_fs_path(uri: &Value) -> String {
     fs_path(part("scheme"), part("authority"), part("path"))
 }
 
-pub(crate) fn fs_path_on(scheme: &str, authority: &str, path: &str, windows: bool) -> String {
+pub fn fs_path_on(scheme: &str, authority: &str, path: &str, windows: bool) -> String {
     let bytes = path.as_bytes();
     let value = if !authority.is_empty() && path.len() > 1 && scheme == "file" {
         format!("//{authority}{path}")

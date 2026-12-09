@@ -124,7 +124,7 @@ impl Workbench {
         let backup_workspace = match (self.workspace(), &id) {
             (Some(workspace), Some(id)) => match &workspace.file {
                 Some(config) => BackupWorkspace::Workspace { id, config },
-                None => BackupWorkspace::Folder { id, folder: &workspace.folders[0].path },
+                None => BackupWorkspace::Folder { id, folder: workspace.folders[0].fs_path() },
             },
             _ => BackupWorkspace::Empty(restored_folder.and_then(|folder| folder.file_name().map(|name| name.to_string_lossy().into_owned()))),
         };

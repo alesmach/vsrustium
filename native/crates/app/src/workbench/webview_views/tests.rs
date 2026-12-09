@@ -30,7 +30,7 @@ fn a_webview_view_shows_in_its_own_container_while_its_when_holds(cx: &mut TestA
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
         workbench.extensions = vec![extension];
         workbench
     });

@@ -208,7 +208,7 @@ fn revealing_a_setting_for_edit_triggers_suggestions(cx: &mut TestAppContext) {
 fn pick_workspace_folder_answers_the_accepted_folder_as_the_api_expects(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = workbench(cx, "pick-folder");
     let mut workspace = config::workspace::Workspace::folder(dir.join("one"));
-    workspace.folders.push(config::workspace::WorkspaceFolder { path: dir.join("two"), name: "two".into() });
+    workspace.folders.push(config::workspace::WorkspaceFolder::file(dir.join("two"), "two".into()));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().workspace = Some(workspace));
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.pickWorkspaceFolder", vec![json!({ "placeHolder": "Pick one" })], window, cx));
     let crate::commands::Outcome::Pending(mut picked) = outcome else { panic!("the pick waits for the quick pick") };

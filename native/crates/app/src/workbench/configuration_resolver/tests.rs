@@ -25,7 +25,7 @@ fn string_arguments_resolve_against_the_active_file_and_its_folder(cx: &mut Test
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), "{ \"editor.tabSize\": 2 }").unwrap();
     let folder = dir.join("project");
-    let workspace = Workspace { file: None, folders: vec![WorkspaceFolder { path: folder.clone(), name: "project".into() }], transient: false };
+    let workspace = Workspace { file: None, folders: vec![WorkspaceFolder::file(folder.clone(), "project".into())], transient: false };
     let settings = Arc::new(Mutex::new(Settings::load(Registry::core(), dir.join("User"), Some(workspace.clone()))));
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx));

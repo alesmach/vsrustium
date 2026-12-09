@@ -788,7 +788,7 @@ impl Workbench {
     /// folder, else the home directory; one that fails to resolve is dropped (`_resolveCwd`).
     pub(super) fn terminal_initial_cwd(&self) -> PathBuf {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-        let root = self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone());
+        let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
         let configured = self.setting("terminal.integrated.cwd").as_str().filter(|cwd| !cwd.is_empty()).map(str::to_owned);
         let resolved = configured.and_then(|cwd| match self.resolve_variables(&Value::String(cwd), root.clone()) {
             Ok(Value::String(cwd)) if !cwd.is_empty() => Some(PathBuf::from(cwd)),
@@ -1353,6 +1353,7 @@ impl Workbench {
                     TERMINAL_VIEW_ID,
                     "single-tab",
                     div()
+                        .debug_selector(|| "terminal-single-tab".into())
                         .id("terminal-single-tab")
                         .h(px(22.))
                         .px(px(4.))
@@ -1365,6 +1366,8 @@ impl Workbench {
                         .text_color(self.foreground_or("foreground"))
                         .hover(|tab| tab.bg(self.color("toolbar.hoverBackground")))
                         .child(title)
+                        // terminalView.ts: the single tab's DRAG_START puts the active instance in the transfer.
+                        .when_some(active, |tab, instance| self.terminal_drag(tab, instance.id, cx))
                         .on_click(cx.listener(|workbench, _, window, cx| {
                             workbench.execute_command("workbench.action.terminal.focus", Vec::new(), window, cx);
                         })),
@@ -1428,8 +1431,8 @@ impl Workbench {
         let template = self.setting("terminal.integrated.tabs.description");
         let separator = self.setting("terminal.integrated.tabs.separator");
         let workspace = self.workspace();
-        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| instance.launch.cwd.starts_with(&folder.path)).max_by_key(|folder| folder.path.as_os_str().len()));
-        let workspace_folder = launch_folder.map(|folder| folder.path.clone()).or_else(|| self.last_active_workspace_root().map(std::path::PathBuf::from));
+        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| instance.launch.cwd.starts_with(folder.fs_path())).max_by_key(|folder| folder.fs_path().as_os_str().len()));
+        let workspace_folder = launch_folder.map(|folder| folder.fs_path().to_path_buf()).or_else(|| self.last_active_workspace_root().map(std::path::PathBuf::from));
         let user_home = std::env::var("HOME").unwrap_or_default();
         let input = crate::terminal::label::LabelInput {
             process: &instance.process_title,
@@ -2092,6 +2095,8 @@ impl Workbench {
                         cx.notify();
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_tab_right_click(id, event.position, window, cx)));
+                // terminalTabsList.ts `TerminalTabsDragAndDrop.onDragStart`: the row drags out as its terminal.
+                let row = self.terminal_drag(row, id, cx);
                 list = list.child(row);
             }
         }

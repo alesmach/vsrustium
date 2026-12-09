@@ -47,7 +47,7 @@ impl Workbench {
         let folder = workspace.file.is_none();
         let target = if folder { "folder" } else { "workspace" };
         let label = match &workspace.file {
-            None => path_label(&workspace.folders[0].path, None),
+            None => path_label(workspace.folders[0].fs_path(), None),
             Some(file) => format!("{} (Workspace)", path_label(&file.with_extension(""), None)),
         };
         // No productService.nameShort " Dev" suffix: the port names itself as a release build (port/notes.md Branding).

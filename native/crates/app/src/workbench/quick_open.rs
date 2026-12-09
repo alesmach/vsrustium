@@ -132,7 +132,7 @@ impl Workbench {
             let has_absolute_path = expression.keys().any(|key| key.starts_with('/'));
             (files::glob::parse_exclude_expression(&expression, files::glob::Options::default()), has_absolute_path)
         };
-        let folder_matchers: Vec<_> = workspace.iter().flat_map(|workspace| &workspace.folders).map(|folder| matcher_for(Some(&folder.path))).collect();
+        let folder_matchers: Vec<_> = workspace.iter().flat_map(|workspace| &workspace.folders).map(|folder| matcher_for(Some(folder.fs_path()))).collect();
         let global_matcher = matcher_for(None);
         move |path: &Path, has_sibling: Option<&dyn Fn(&str) -> bool>| {
             let absolute = path.to_string_lossy();
@@ -140,7 +140,7 @@ impl Workbench {
             let ((matcher, has_absolute_path), relative) = match folder {
                 Some((workspace, folder)) => {
                     let index = workspace.folders.iter().position(|candidate| candidate == folder).expect("folder of this workspace");
-                    let relative = path.iter().skip(folder.path.iter().count()).collect::<PathBuf>().to_string_lossy().into_owned();
+                    let relative = path.iter().skip(folder.fs_path().iter().count()).collect::<PathBuf>().to_string_lossy().into_owned();
                     (&folder_matchers[index], Some(relative))
                 }
                 None => (&global_matcher, None),
@@ -260,7 +260,7 @@ impl Workbench {
     /// `createFileQueryCache`: one search lists the workspace files and the opened files outside it, then the picks
     /// update; the merge delay lets the history picks show alone while it runs.
     fn load_file_query_cache(&self, id: i64, window: &Window, cx: &mut Context<Self>) -> FilePickState {
-        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| folder.path.clone()).collect();
+        let folders: Vec<PathBuf> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect();
         let settings = self.settings.clone();
         let query = search::query::file_query(&folders, &serde_json::json!({ "filePattern": "", "sortByScore": true }), &|folder, key| {
             settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null)

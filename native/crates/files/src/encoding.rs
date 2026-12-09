@@ -379,7 +379,7 @@ fn is_utf8_override(settings: &Settings, path: Option<&Path>) -> bool {
         return true;
     }
     let mut folders = settings.workspace.iter().flat_map(|workspace| &workspace.folders);
-    folders.any(|folder| config::service::FOLDER_CONFIG_DIRS.iter().any(|dir| path.starts_with(folder.path.join(dir))))
+    folders.any(|folder| config::service::FOLDER_CONFIG_DIRS.iter().any(|dir| path.starts_with(folder.fs_path().join(dir))))
 }
 
 enum Codec {

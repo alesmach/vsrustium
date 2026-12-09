@@ -54,7 +54,7 @@ impl Workbench {
     /// The media files of the Explorer context, and in `start` the one to show first.
     fn carousel_media(&self, context: &[PathBuf], resource: Option<PathBuf>, start: &mut Option<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
         if context.is_empty() {
-            let folder = resource.or_else(|| self.workspace().and_then(|workspace| workspace.folders.first()).map(|folder| folder.path.clone()));
+            let folder = resource.or_else(|| self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf));
             return folder.map_or(Ok(Vec::new()), |folder| media_in_folder(&folder));
         }
         if let [file] = context

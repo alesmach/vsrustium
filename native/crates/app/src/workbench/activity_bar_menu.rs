@@ -118,7 +118,7 @@ impl Workbench {
     }
 
     /// The composite bar's items, pinned or not: id and title.
-    fn bar_items(&self, part: Part) -> Vec<(&'static str, &'static str)> {
+    pub(super) fn bar_items(&self, part: Part) -> Vec<(&'static str, &'static str)> {
         match part {
             Part::SideBar => self.activity_bar_containers(),
             _ => self.part_composites(part).into_iter().map(|tab| (tab.id, tab.title)).collect(),

@@ -849,13 +849,13 @@ impl Workbench {
 
     /// `FolderSettingsActionViewItem`: the folders of a multi-root workspace in a menu.
     fn show_settings_folder_menu(&mut self, anchor: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let folders: Vec<(PathBuf, String)> = self.settings.lock().unwrap().workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| (folder.path.clone(), folder.name.clone()))).collect();
+        let folders: Vec<(PathBuf, String)> = self.settings.lock().unwrap().workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone()))).collect();
         let mut actions = Vec::new();
         for (index, (path, name)) in folders.into_iter().enumerate() {
             let id = format!("_settingsEditor.folder.{index}");
             if self.commands.get(&id).is_none() {
                 self.commands.register(id.clone(), move |workbench, _, _, cx| {
-                    let path = workbench.settings.lock().unwrap().workspace.as_ref().and_then(|workspace| workspace.folders.get(index)).map(|folder| folder.path.clone());
+                    let path = workbench.settings.lock().unwrap().workspace.as_ref().and_then(|workspace| workspace.folders.get(index)).map(|folder| folder.fs_path().to_path_buf());
                     workbench.set_settings_target(Target::WorkspaceFolder, path, cx);
                     Outcome::done()
                 });

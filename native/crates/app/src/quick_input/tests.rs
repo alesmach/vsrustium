@@ -369,7 +369,7 @@ fn drag_layout_snaps_clamps_and_clears_window_controls() {
 #[test]
 fn path_labels_in_a_multi_root_workspace_start_with_the_folder_name() {
     use config::workspace::WorkspaceFolder;
-    let folder = |path: &str, name: &str| WorkspaceFolder { path: PathBuf::from(path), name: name.into() };
+    let folder = |path: &str, name: &str| WorkspaceFolder::file(PathBuf::from(path), name.into());
     let folders = vec![folder("/folder1/src", "Sources"), folder("/folder1/test", "Tests"), folder("/folder2", "folder2")];
     let workspace = Workspace { file: Some(PathBuf::from("/test.code-workspace")), folders, transient: false };
     let label = |path: &str| path_label(Path::new(path), Some(&workspace));
@@ -395,7 +395,7 @@ fn copied_path_labels_have_no_prefix() {
     assert_eq!(label(&format!("{home}/file"), false, "/"), format!("{home}/file").replace('\\', "/"), "never tildified");
 
     use config::workspace::WorkspaceFolder;
-    let folder = |path: &str, name: &str| WorkspaceFolder { path: PathBuf::from(path), name: name.into() };
+    let folder = |path: &str, name: &str| WorkspaceFolder::file(PathBuf::from(path), name.into());
     let folders = vec![folder("/folder1/src", "Sources"), folder("/folder2", "folder2")];
     let workspace = Workspace { file: Some(PathBuf::from("/test.code-workspace")), folders, transient: false };
     assert_eq!(path_label_without_prefix(Path::new("/folder1/src/folder/file"), Some(&workspace), true, "/"), "folder/file");
