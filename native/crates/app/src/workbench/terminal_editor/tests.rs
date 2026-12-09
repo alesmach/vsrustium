@@ -543,6 +543,25 @@ fn the_answered_paste_focuses_its_own_terminal(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// terminal.clipboard.contribution.ts `_paste`: a terminal disposed while its prompt is open takes no focus when the
+/// prompt is answered.
+#[gpui::test]
+fn an_answered_paste_into_a_closed_terminal_keeps_the_focus(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = paste_workbench(cx, "paste-closed", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\nb".into()));
+    run_paste(&workbench, cx);
+    assert_eq!(dialog_messages(&workbench, cx).len(), 1);
+    focus_elsewhere(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        workbench.kill_terminal(id, window, cx);
+    });
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert!(!terminal_focused(&workbench, cx), "the focus stays where it was");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The arguments of the `$acceptTerminalSelection` messages the host got since the last call.
 fn terminal_selections() -> Vec<serde_json::Value> {
     PASTE_HOST.with(|host| host.borrow().as_ref().unwrap().try_iter().filter(|message| message.method == "$acceptTerminalSelection").map(|message| serde_json::Value::Array(message.args)).collect())

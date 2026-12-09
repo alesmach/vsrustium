@@ -1532,9 +1532,10 @@ impl Workbench {
     /// `terminal.integrated.ignoreBracketedPasteMode`. The input clears the selection (xterm `SelectionService.
     /// clearSelection` fires `onSelectionChange` -> `$acceptTerminalSelection`), so the host is synced again after it.
     fn deliver_paste(&mut self, id: u32, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal_view.instance(id).is_some() {
-            self.terminal_view.set_active(id);
+        if self.terminal_view.instance(id).is_none() {
+            return;
         }
+        self.terminal_view.set_active(id);
         window.focus(&self.terminal_view.focus, cx);
         self.sync_terminals_to_host();
         let ignore_bracketed = self.setting("terminal.integrated.ignoreBracketedPasteMode") == true;
