@@ -269,11 +269,14 @@ impl Workbench {
         if self.editor_groups.drawing_inactive {
             return actions;
         }
-        actions.extend(self.editor_title_actions(bar, window, cx));
-        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+        let mut ordered = self.editor_title_actions(bar, window, cx);
+        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
             workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
         }));
-        actions.push(self.title_action(bar, "split", split, cx));
+        // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
+        ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        actions.extend(ordered.into_iter().map(|(_, element)| element));
         actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
         actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
@@ -410,11 +413,12 @@ impl Workbench {
 
     /// The `navigation` group of `MenuId.EditorTitle` by order: the diff editor's built-in actions and the
     /// extensions' `editor/title` items, run with the active editor's resource.
-    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn editor_title_actions(&self, bar: Option<&'static str>, window: &Window, cx: &mut Context<Self>) -> Vec<(f64, gpui::AnyElement)> {
         let mut items = self.diff_title_actions(cx);
         let mut context = self.key_context(window);
-        // A notebook's cell editors keep `editorLangId` in their own scoped context, which the title does not see.
-        if self.active_notebook_editor().is_some() {
+        // A notebook's cell editors and a multi diff's file sides keep `editorLangId` in their own scoped context, which
+        // the title does not see.
+        if self.active_notebook_editor().is_some() || self.editors.active_multi_diff().is_some() {
             context.remove("editorLangId");
         }
         // A focused comment editor's or peek preview's language is in its own scoped context; the title sees the pane's editor.
@@ -464,16 +468,16 @@ impl Workbench {
                     let button = self.submenu_button(*submenu, Some(&crate::menus::CommandIcon::Codicon("gear".into())), item.title.clone(), context.clone(), Vec::new(), foreground, cx);
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
-                crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::EditorTitleRun, .. } => {
-                    if let Some(button) = self.split_button(*submenu, item.title.clone(), &context, resource.clone(), foreground, cx) {
+                crate::menus::Entry::Submenu { submenu: submenu @ (crate::menus::MenuId::EditorTitleRun | crate::menus::MenuId::MultiDiffEditorFileListToggle), .. } => {
+                    let exclude_primary = *submenu == crate::menus::MenuId::MultiDiffEditorFileListToggle;
+                    if let Some(button) = self.split_button(*submenu, item.title.clone(), exclude_primary, &context, resource.clone(), foreground, cx) {
                         actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                     }
                 }
                 crate::menus::Entry::Submenu { .. } => {}
             }
         }
-        actions.sort_by(|a, b| a.0.total_cmp(&b.0));
-        actions.into_iter().map(|(_, element)| element).collect()
+        actions
     }
 
     /// `--modern-ui-connected-tab-strip-background` (connectedEditorTabs.ts): the connected tabs background,
@@ -503,13 +507,13 @@ impl Workbench {
         self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
     }
 
-    /// `--modern-ui-connected-tab-border`: a customized tab border, else the header's tabs border; in high contrast the
-    /// focus border of the active group.
-    fn connected_tab_border(&self) -> Rgba {
+    /// `--modern-ui-connected-tab-border`: a customized tab border, else `modernPanel.border` (1.148), the header's tabs
+    /// border or the tab border; in high contrast the focus border of the active group.
+    pub(super) fn connected_tab_border(&self) -> Rgba {
         match self.theme.kind {
             ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => self.color("focusBorder"),
             _ => self.theme.custom_tab_border().unwrap_or_else(|| {
-                ["editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
+                ["modernPanel.border", "editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
                     .into_iter()
                     .find_map(|key| self.theme.color(key))
                     .expect("editor.background has a registry default")
@@ -2417,7 +2421,7 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         let visible = visible_at(workbench, event.position.x);
-                        workbench.show_editor_context_menu(index, visible, event.position, window, cx);
+                        workbench.show_text_context_menu(index, layout_x_at(workbench, event.position.x), event.position, window, cx);
                         workbench.show_long_line(index, visible, char_width, cx);
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -2496,8 +2500,6 @@ impl Workbench {
                     .flex()
                     .when(settings_file, |row| row.on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, window, cx| workbench.edit_setting_mouse_moved(model_id, index, window, cx))))
                     .children(self.diff_margin(editor, index, metrics))
-                    .children(self.quick_diff_glyph(editor, index, metrics, cx))
-                    .children(self.comment_glyph(editor, index, metrics, cx))
                     .child(
                         div()
                             .relative()
@@ -2509,6 +2511,9 @@ impl Workbench {
                     )
                     .child(self.gutter_mouse(number, index, cx))
                     .child(self.fold_control(index, collapsed, metrics, fold_control_color, fold_controls, cx))
+                    // Over the lane: a comment glyph's press is its own, not one on the content (mouseTarget.ts `.cldr`).
+                    .children(self.quick_diff_glyph(editor, index, metrics, cx))
+                    .children(self.comment_glyph(editor, index, metrics, cx))
                     .child(content)
                     .children(show_more)
             })
@@ -2518,28 +2523,56 @@ impl Workbench {
     }
 
     /// The line decorations lane with the folding control of a region starting on `index`, collapsed or not
-    /// (`folding-collapsed` stays visible, `folding-expanded` shows while the pointer is over the margin). A press
-    /// 4px or more into the lane and a release on the same line toggle the region (folding.ts `onEditorMouseDown`).
+    /// (`folding-collapsed` stays visible, `folding-expanded` shows while the pointer is over the margin). Only the
+    /// chevron, 0.625em of the icon's font wide (folding.css `::after`), takes presses: a press and a release on it
+    /// toggle the region (folding.ts `onEditorMouseDown`). A press elsewhere in the lane is a press on the content
+    /// left of the text (mouseTarget.ts `_hitTestMargin` without a `.cldr`), with the I-beam over it.
     fn fold_control(&self, index: usize, collapsed: Option<bool>, metrics: EditorMetrics, color: Rgba, hover_opacity: f32, cx: &mut Context<Self>) -> Div {
-        let lane_x = move |workbench: &Workbench, x: Pixels| f32::from(x) - workbench.text_area_left.get() - metrics.glyph_margin_width() - metrics.line_numbers_width;
-        let press = move |workbench: &mut Workbench, event: &MouseDownEvent| {
-            workbench.fold_mouse_down = (lane_x(workbench, event.position.x) >= 4.).then_some((index, true));
-        };
-        let mut lane = div()
+        let model_id = self.editors.active().expect("the lane draws with an editor open").model_id;
+        let lane = div()
+            .relative()
             .w(px(metrics.decorations_width))
             .flex_none()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, _| press(workbench, event)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, _, _| press(workbench, event)))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                // A quick diff glyph takes its own click (dirtydiffDecorator.ts), as a `.cldr` decoration.
+                if workbench.quick_diffs.hovered_glyph == Some((model_id, index)) {
+                    return;
+                }
+                window.focus(&workbench.editor_focus, cx);
+                workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
+                workbench.click_text(index, 0., event.modifiers, event.modifiers.shift, event.click_count, cx);
+            }))
+            .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) && workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() {
+                    workbench.drag_select(index, 0., event.modifiers, cx);
+                }
+            }));
         let Some(collapsed) = collapsed.filter(|_| self.editors.active_diff().is_none()) else { return lane };
         let (name, opacity) = if collapsed { ("chevron-right", 1.) } else { ("chevron-down", hover_opacity) };
         // folding.css: the icon box is the lane's width, 2px right, the glyph at 140% of the editor font size.
-        let icon = self.icon(name, metrics.line_height, 1.4 * metrics.font_size, Rgba { a: color.a * opacity, ..color });
+        let icon_size = 1.4 * metrics.font_size;
+        let icon = self.icon(name, metrics.line_height, icon_size, Rgba { a: color.a * opacity, ..color });
         // review.css `.inline-comment`: the folding icons move 11px right of the comment glyphs.
         let left = if metrics.decorations_width > DECORATIONS_WIDTH { 13. } else { 2. };
-        lane = lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().cursor_pointer().child(icon));
-        lane
+        let chevron_width = 0.625 * icon_size;
+        let press = move |workbench: &mut Workbench, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Workbench>| {
+            cx.stop_propagation();
+            workbench.fold_mouse_down = Some((index, true));
+        };
+        let chevron = div()
+            .absolute()
+            .top_0()
+            .left(px(left + (DECORATIONS_WIDTH - chevron_width) / 2.))
+            .w(px(chevron_width))
+            .h(px(metrics.line_height))
+            .debug_selector(move || format!("fold-chevron-{index}"))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(press))
+            .on_mouse_down(MouseButton::Middle, cx.listener(press))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, false, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.release_fold_click(index, true, event.modifiers, true, cx)));
+        lane.child(div().w(px(DECORATIONS_WIDTH)).ml(px(left)).h(px(metrics.line_height)).flex().justify_center().child(icon)).child(chevron)
     }
 
     /// Whether `visible` falls at or after the end of `line`, as a click on a collapsed region's ellipsis does.

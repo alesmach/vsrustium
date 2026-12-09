@@ -106,7 +106,7 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
     workbench.update(cx, |workbench, cx| {
         let model_id = workbench.editors.active().unwrap().model_id;
         let (start, end) = (Position::new(0, 0), Position::new(0, 4));
-        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None };
+        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None, copy_content: None };
         let anchor = Anchor { model_id, line: 0, start: 0, end: 4 };
         workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
     });
@@ -167,6 +167,38 @@ fn the_copy_button_copies_the_part_and_announces_it(cx: &mut TestAppContext) {
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("some docs"));
     let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
     assert_eq!(status.as_deref(), Some("Copied to clipboard"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHover.test.ts "copies the link destination instead of the follow-link label": a link's hover copies
+/// its url (`hoverMessageCopyContent`), its accessible content stays the label.
+#[gpui::test]
+fn the_copy_button_copies_a_links_url(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "link-copy");
+    let url = "https://example.com/path?query=a%20b&other=1#fragment";
+    workbench.update_in(cx, |workbench, window, cx| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.set_selections(vec![crate::editor::Selection { anchor: Position::new(0, 0), head: Position::new(0, 4) }]);
+        drop(workbench.execute_command("type", vec![json!({ "text": url })], window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| {
+        let editor = workbench.editors.active().unwrap();
+        let anchor = Anchor { model_id: editor.model_id, line: 0, start: 0, end: 4 };
+        let parts = workbench.link_hover_parts(editor, anchor);
+        assert_eq!(parts.len(), 1, "the worker finds the link");
+        workbench.set_content_hover_result(Some(Shown { anchor, parts, complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
+    });
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let accessible = workbench.update_in(cx, |workbench, window, _| workbench.hover_accessible_content(Some(0), window));
+    assert!(accessible.contains("Follow link") && !accessible.contains(url), "{accessible}");
+    let button = cx.debug_bounds("content-hover-copy-0").expect("the copy button draws").center();
+    cx.simulate_click(button, gpui::Modifiers::none());
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(url));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

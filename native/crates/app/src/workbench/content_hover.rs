@@ -156,6 +156,8 @@ pub(super) struct Part {
     pub end: Position,
     pub content: PartContent,
     pub source: Option<ProviderHover>,
+    /// `hoverMessageCopyContent`: what the copy button copies instead of the rendered text (a link's url).
+    pub copy_content: Option<String>,
 }
 
 /// markdownHoverParticipant.ts `HoverSource`: a provider's hover, which a verbosity request sends back by its id.
@@ -607,7 +609,7 @@ impl Workbench {
                 self.open_marker_related(&marker.related_information[related], window, cx);
             }
             (PartStop::Copy, _) => {
-                let text = self.hover_accessible_content(Some(index), window);
+                let text = parts[index].copy_content.clone().unwrap_or_else(|| self.hover_accessible_content(Some(index), window));
                 self.copy_hover_part(text, cx);
             }
             (PartStop::ViewProblem, _) => self.view_problem_from_hover(&marker.expect("the status bar's marker"), window, cx),
@@ -854,7 +856,7 @@ impl Workbench {
                 let (start, end) = super::host_requests::range(editor, &hover["range"]);
                 let contents = hover["contents"].as_array().cloned().unwrap_or_default();
                 let source = Some(ProviderHover { hover, ..source });
-                Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents), source })
+                Some(Part { participant: Participant::Markdown, ordinal, start, end, content: PartContent::Markdown(contents), source, copy_content: None })
             }
             _ => None,
         };
@@ -878,7 +880,7 @@ impl Workbench {
         }
         let part = answer.map(|(start, end, picker)| {
             self.color_detector.picker = Some(picker);
-            Part { participant: Participant::ColorPicker, ordinal: 0, start, end, content: PartContent::ColorPicker, source: None }
+            Part { participant: Participant::ColorPicker, ordinal: 0, start, end, content: PartContent::ColorPicker, source: None, copy_content: None }
         });
         let operation = self.operation(serial).expect("checked above");
         operation.pending_providers -= 1;
@@ -939,7 +941,7 @@ impl Workbench {
         let mut parts = operation.parts.clone();
         if operation.state == State::WaitingForAsyncShowingLoading {
             let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None, copy_content: None });
         }
         let complete = operation.state == State::Idle;
         let (insist, focus, keyboard, initial_mouse) = (operation.insist, operation.focus, operation.source == HoverSource::Keyboard, operation.initial_mouse);
@@ -1017,7 +1019,7 @@ impl Workbench {
             let uri = format!("command:editor.action.unicodeHighlight.showExcludeOptions?{}", encode_uri_component(&args.to_string()));
             let value = format!("{reason_text}&nbsp;[Adjust settings]({uri} \"Configure Unicode Highlight Options\")");
             let content = PartContent::Markdown(vec![json!({ "value": value, "isTrusted": true })]);
-            parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None });
+            parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None, copy_content: None });
         }
         parts
     }
@@ -1060,7 +1062,7 @@ fn marker_parts(editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
         }
         // MarkerSeverity.compare sorts the most severe first.
         let ordinal = 16 - decoration.marker.severity as usize;
-        parts.push(Part { participant: Participant::Marker, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Marker(decoration.marker.clone()), source: None });
+        parts.push(Part { participant: Participant::Marker, ordinal, start: Position::new(line, start), end: Position::new(line, end), content: PartContent::Marker(decoration.marker.clone()), source: None, copy_content: None });
     }
     parts
 }

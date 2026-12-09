@@ -115,16 +115,17 @@ fn remove_unassigned_defaults(content: &mut String, row: &Row, options: &Formatt
     }
 }
 
-/// `findUserKeybindingEntryIndex`: the first entry of the command with the same `when`.
+/// `findUserKeybindingEntryIndex`: the last entry with the row's command, `when`, args, `systemWide` and key.
 fn user_entry_index(content: &str, row: &Row) -> Option<usize> {
-    entries(content).iter().position(|entry| {
-        if entry["command"] != row.command.as_str() {
-            return false;
-        }
-        match entry["when"].as_str().filter(|when| !when.is_empty()) {
-            None => row.when.is_empty(),
-            Some(when) => !row.when.is_empty() && Expr::deserialize(when).is_some_and(|when| when.serialize() == row.when),
-        }
+    let key = keybindings::user_settings_label(&row.keybinding);
+    entries(content).iter().rposition(|entry| {
+        let when = entry["when"].as_str().and_then(Expr::deserialize).map(|when| when.serialize()).unwrap_or_default();
+        let args = entry.get("args").filter(|args| !args.is_null());
+        entry["command"] == row.command.as_str()
+            && when == row.when
+            && args == row.args.as_ref().filter(|args| !args.is_null())
+            && entry["systemWide"].as_bool().unwrap_or(false) == row.system_wide
+            && (key.is_empty() || entry["key"].as_str().is_some_and(|entry_key| keybindings::user_settings_label(&keybindings::parse_keybinding(entry_key)) == key))
     })
 }
 
