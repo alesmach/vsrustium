@@ -77,7 +77,8 @@ impl FileWork {
             FileJob::Reverse(mut undo) => undo.reverse(fs).map(|()| undo),
             FileJob::Write(resource, bytes) => files::write_file(fs, &resource, &bytes).map(|()| FileUndo::default()),
             FileJob::Read(resource, bytes) => {
-                let _ = bytes.send(files::read_file(fs, &resource));
+                let read = files::read_file_cancellable(fs, &resource, &|| bytes.is_canceled());
+                let _ = bytes.send(read);
                 Ok(FileUndo::default())
             }
             FileJob::Stat(resource, stat) => {

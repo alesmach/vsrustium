@@ -204,7 +204,8 @@ pub trait FileSystem {
     fn capabilities(&mut self, scheme: &str) -> Option<u32>;
     fn stat(&mut self, resource: &Resource) -> Result<Stat>;
     fn read_dir(&mut self, resource: &Resource) -> Result<Vec<(String, u32)>>;
-    fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>>;
+    /// `cancelled` is the `CancellationToken`: a named pipe waits for data until it says so.
+    fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>>;
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()>;
     fn mkdir(&mut self, resource: &Resource) -> Result<()>;
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()>;
@@ -287,11 +288,16 @@ pub fn read_dir(fs: &mut impl FileSystem, resource: &Resource) -> Result<Vec<(St
 
 /// `FileService.readFile`: every failure becomes `Unable to read file '…' (<error>)` (`restoreReadError`).
 pub fn read_file(fs: &mut impl FileSystem, resource: &Resource) -> Result<Vec<u8>> {
+    read_file_cancellable(fs, resource, &|| false)
+}
+
+/// `FileService.readFile` with a `CancellationToken`.
+pub fn read_file_cancellable(fs: &mut impl FileSystem, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
     let read = (|| {
         if resolve(fs, resource)?.file_type & DIRECTORY != 0 {
             return Err(operation_error(Operation::FileIsDirectory, format!("Unable to read file '{}' that is actually a directory", resource.for_error())));
         }
-        fs.read_file(resource)
+        fs.read_file(resource, cancelled)
     })();
     read.map_err(|error| operation_error(operation_result(&error), format!("Unable to read file '{}' ({error})", resource.for_error())))
 }
@@ -484,7 +490,7 @@ pub fn move_or_copy(fs: &mut impl FileSystem, source: &Resource, target: &Resour
 /// `doCopyFolder` / `doCopyFile`: copies through `readFile` and `writeFile` when the provider has no `copy`.
 fn copy_across(fs: &mut impl FileSystem, source: &Resource, target: &Resource) -> Result<()> {
     if resolve(fs, source)?.file_type & DIRECTORY == 0 {
-        let content = fs.read_file(source)?;
+        let content = fs.read_file(source, &|| false)?;
         return fs.write_file(target, &content, true, true);
     }
     fs.mkdir(target)?;
@@ -585,6 +591,81 @@ mod tests {
         std::fs::remove_dir_all(&dir.path).unwrap();
     }
 
+    /// A named pipe with an idle reader and a non-blocking writer, as diskFileSystemProvider.test.ts opens them, so
+    /// the writer's open does not wait.
+    #[cfg(unix)]
+    fn fifo_with_idle_ends(name: &str) -> (Resource, std::fs::File, std::fs::File) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = scratch(name);
+        let pipe = dir.join("named-pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe.path).status().unwrap().success());
+        let o_nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+        let idle_reader = std::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
+        (pipe, idle_reader, writer)
+    }
+
+    /// diskFileSystemProvider.test.ts: readFile rejects named pipes without a writer.
+    #[cfg(unix)]
+    #[test]
+    fn fifo_read_fails_without_a_writer() {
+        let dir = scratch("fifo-no-writer");
+        let pipe = dir.join("named-pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe.path).status().unwrap().success());
+        assert!(read_file(&mut Disk, &pipe).unwrap_err().message.contains("Named pipe has no data and no writer"));
+        std::fs::remove_dir_all(&dir.path).unwrap();
+    }
+
+    /// diskFileSystemProvider.test.ts: readFile reads named pipes once their writer provides data.
+    #[cfg(unix)]
+    #[test]
+    fn fifo_read_waits_for_the_writers_data() {
+        use std::io::Write;
+        let (pipe, _idle_reader, mut writer) = fifo_with_idle_ends("fifo-data");
+        let read = std::thread::spawn(move || read_file(&mut Disk, &pipe));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        writer.write_all(b"A=1\n").unwrap();
+        drop(writer);
+        assert_eq!(read.join().unwrap().unwrap(), b"A=1\n");
+    }
+
+    /// diskFileSystemProvider.test.ts: readFile rejects named pipes whose writer closes without data, before and after
+    /// the first read.
+    #[cfg(unix)]
+    #[test]
+    fn fifo_read_fails_when_the_writer_closes_without_data() {
+        for close_before_read in [true, false] {
+            let (pipe, _idle_reader, writer) = fifo_with_idle_ends("fifo-closed");
+            if close_before_read {
+                drop(writer);
+                assert!(read_file(&mut Disk, &pipe).unwrap_err().message.contains("Named pipe has no data and no writer"));
+                continue;
+            }
+            let read = std::thread::spawn(move || read_file(&mut Disk, &pipe));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(writer);
+            assert!(read.join().unwrap().unwrap_err().message.contains("Named pipe has no data and no writer"));
+        }
+    }
+
+    /// diskFileSystemProvider.test.ts: readFile through the file service stops waiting for a named pipe when
+    /// cancelled, and closes its end: without the idle reader, a write then fails with EPIPE.
+    #[cfg(unix)]
+    #[test]
+    fn fifo_read_stops_waiting_when_cancelled() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (pipe, idle_reader, mut idle_writer) = fifo_with_idle_ends("fifo-cancel");
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let token = cancelled.clone();
+        let read = std::thread::spawn(move || read_file_cancellable(&mut Disk, &pipe, &|| token.load(Ordering::Relaxed)));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(read.join().unwrap().unwrap_err().message.contains("Canceled"));
+        drop(idle_reader);
+        assert_eq!(idle_writer.write(b"A=1\n").unwrap_err().raw_os_error(), Some(32));
+    }
+
     /// A case sensitive `mem` provider without `copy` next to the disk, as the api tests' `TestFS`.
     #[derive(Default)]
     struct Memory {
@@ -622,9 +703,9 @@ mod tests {
             }
             Ok(children)
         }
-        fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>> {
+        fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
             if resource.scheme == "file" {
-                return Disk.read_file(resource);
+                return Disk.read_file(resource, cancelled);
             }
             self.entries.get(&resource.path).cloned().flatten().ok_or_else(|| provider_error(FILE_NOT_FOUND, resource.path.clone()))
         }

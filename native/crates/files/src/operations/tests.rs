@@ -32,7 +32,7 @@ impl FileSystem for Recorder {
         Ok(children.map(|(path, (file_type, _))| (path[prefix.len()..].to_owned(), *file_type)).collect())
     }
 
-    fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>> {
+    fn read_file(&mut self, resource: &Resource, _: &dyn Fn() -> bool) -> Result<Vec<u8>> {
         self.log.push(format!("read {}", resource.path));
         Ok(self.entries[&resource.path].1.clone())
     }

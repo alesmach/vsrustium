@@ -148,6 +148,40 @@ fn symlink(link: &Path, _source: &Path, target: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(link, target)
 }
 
+#[cfg(unix)]
+const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+
+/// diskFileSystemProvider.ts `openFileForRead` and `NamedPipe.readAll`: opened non-blocking, so a pipe without a writer
+/// does not block the open; a read with the writer open but no data yet is waited on (10ms, doubling to 100ms) until
+/// `cancelled`. The end of the pipe before any data fails, as a pipe that never had a writer cannot be told apart.
+#[cfg(unix)]
+fn read_named_pipe(file: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut pipe = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(file).map_err(|err| io_error(err, "open", file))?;
+    let mut content = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    let mut retry_delay = 10;
+    loop {
+        if cancelled() {
+            return Err(crate::plain_error("Canceled"));
+        }
+        match pipe.read(&mut chunk) {
+            Ok(0) if content.is_empty() => return Err(provider_error(UNAVAILABLE, "Named pipe has no data and no writer")),
+            Ok(0) => return Ok(content),
+            Ok(count) => {
+                content.extend_from_slice(&chunk[..count]);
+                retry_delay = 10;
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(retry_delay));
+                retry_delay = (retry_delay * 2).min(100);
+            }
+            Err(err) => return Err(io_error(err, "read", file)),
+        }
+    }
+}
+
 /// diskFileSystemProvider.ts `openFileForWrite` and `NamedPipe.write`: opening a named pipe waits for a reader, so it
 /// opens non-blocking and fails at once without one; a full pipe is waited on (10ms, doubling to 100ms), never retried
 /// from the start, as data that reached the pipe cannot be taken back.
@@ -155,7 +189,6 @@ fn symlink(link: &Path, _source: &Path, target: &Path) -> std::io::Result<()> {
 fn write_named_pipe(file: &Path, content: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
     const ENXIO: i32 = 6;
     let opened = std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(file);
     let mut pipe = match opened {
@@ -211,13 +244,19 @@ impl FileSystem for Disk {
         Ok(children)
     }
 
-    /// `openFileForRead`: a folder or anything but a regular file is refused.
-    fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>> {
+    /// `openFileForRead`: a folder or anything but a regular file or a named pipe is refused.
+    fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
         let file = path(resource)?;
         let metadata = std::fs::metadata(file).map_err(|err| io_error(err, "open", file))?;
         if metadata.is_dir() {
             return Err(provider_error(FILE_IS_A_DIRECTORY, "File is a directory"));
         }
+        #[cfg(unix)]
+        if std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type()) {
+            return read_named_pipe(file, cancelled);
+        }
+        #[cfg(not(unix))]
+        let _ = cancelled;
         if !metadata.is_file() {
             return Err(provider_error(UNAVAILABLE, "File is not a regular file"));
         }
