@@ -106,11 +106,13 @@ impl Workbench {
                 });
                 self.tree_views.command_registrations.insert(id.to_owned(), registration);
             }
-            // viewsService.ts `registerOpenViewContainerAction`, f1: "Show <title>" in the side bar, else "Toggle <title>".
+            // viewsService.ts `registerOpenViewContainerAction`, f1: "Show {0}" in the side bar, else "Toggle {0}", in
+            // `Categories.View`.
             let enabled = Expr::deserialize(&format!("viewContainer.{id}.enabled"));
-            let verb = if container.location == Part::SideBar { "Show" } else { "Toggle" };
-            let title = format!("{verb} {}", container.title);
-            self.quick_access.menu.push(MenuItem { id: id.into(), title, category: Some("View".into()), description: None, when: enabled.clone(), precondition: enabled, source: None });
+            let (key, verb) = if container.location == Part::SideBar { ("vs/workbench/services/views/browser/viewsService#show view", "Show {0}") } else { ("vs/workbench/services/views/browser/viewsService#toggle view", "Toggle {0}") };
+            let title = crate::nls::localize_key(Some(key), verb).replace("{0}", &container.title);
+            let category = crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned();
+            self.quick_access.menu.push(MenuItem { id: id.into(), title, category: Some(category), description: None, when: enabled.clone(), precondition: enabled, source: None });
         }
         for view in &self.tree_views.views {
             let id = view.id;
@@ -122,9 +124,9 @@ impl Workbench {
                 });
                 self.tree_views.command_registrations.insert(command.clone(), registration);
             }
-            // viewsService.ts `registerFocusViewAction`: "Focus on <name> View", its default container's title as category.
-            let category = self.tree_view_default_container(&view.container).map(|(container, _)| self.container_title(container));
-            let title = format!("Focus on {} View", view.name);
+            // viewsService.ts `registerFocusViewAction`: "Focus on {0} View", its default container's title as category.
+            let category = self.tree_view_default_container(&view.container).map(|(container, _)| crate::nls::localize_in(container, &self.container_title(container)).into_owned());
+            let title = crate::nls::localize_key(Some("vs/workbench/services/views/browser/viewsService#focus view"), "Focus on {0} View").replace("{0}", &view.name);
             self.quick_access.menu.push(MenuItem { id: command, title, category, description: None, when: view.when.clone(), precondition: None, source: None });
         }
     }

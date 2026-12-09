@@ -87,6 +87,8 @@ pub struct TaskService {
     /// `registerSupportedExecutions`: the `customExecutionSupported`, `shellExecutionSupported` and
     /// `processExecutionSupported` context keys, unset until the host registers them.
     supported_executions: [Option<bool>; 3],
+    /// taskService.ts `TaskCommandsRegistered`, set once `start_tasks` registers the task commands.
+    commands_registered: bool,
     /// `_terminals`: every task terminal by instance id, oldest first.
     terminals: BTreeMap<u32, TaskTerminal>,
     /// `_idleTaskTerminals`: the terminals of ended `shared` tasks by task key, the last one to end first.
@@ -200,6 +202,8 @@ impl Workbench {
             workbench.with_task_trust(window, cx, move |workbench, window, cx| workbench.run_task_command(argument, window, cx))
         });
         self.register_task_pick_actions();
+        // abstractTaskService.ts `_registerCommands`: `TaskCommandsRegistered.bindTo(this._contextKeyService).set(true)`.
+        self.tasks.commands_registered = true;
     }
 
     pub(super) fn running_tasks(&self) -> Vec<Task> {
@@ -326,6 +330,7 @@ impl Workbench {
     }
 
     pub(super) fn task_context(&self, context: &mut HashMap<String, Value>) {
+        context.insert("taskCommandsRegistered".into(), Value::Bool(self.tasks.commands_registered));
         for (key, supported) in ["customExecutionSupported", "shellExecutionSupported", "processExecutionSupported"].into_iter().zip(self.tasks.supported_executions) {
             if let Some(supported) = supported {
                 context.insert(key.into(), Value::Bool(supported));
@@ -1129,5 +1134,29 @@ mod tests {
         assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "force asks nothing");
         assert_eq!(folders(cx), Vec::<String>::new());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// abstractTaskService.ts `_registerCommands` and task.contribution.ts: `start_tasks` sets
+    /// `taskCommandsRegistered`, enabling the default `workbench.action.tasks.build` keybinding (`shift+cmd+b`).
+    #[gpui::test]
+    fn start_tasks_sets_task_commands_registered_and_resolves_build_keybinding(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, _host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let resolver = crate::keybindings::Resolver::new(crate::keybindings::default_keybindings_in(crate::keybindings::Os::Macintosh, &[]), Vec::new());
+        let chord = crate::keybindings::parse_keybinding("shift+cmd+b")[0];
+        workbench.update_in(cx, |workbench, window, _| {
+            let before = workbench.key_context(window);
+            assert_eq!(before.get("taskCommandsRegistered"), Some(&Value::Bool(false)));
+            assert_eq!(resolver.resolve(&before, &[], chord), crate::keybindings::Resolution::NoMatchingKb);
+            workbench.start_tasks();
+            let after = workbench.key_context(window);
+            assert_eq!(after.get("taskCommandsRegistered"), Some(&Value::Bool(true)));
+            assert_eq!(
+                resolver.resolve(&after, &[], chord),
+                crate::keybindings::Resolution::KbFound { command: "workbench.action.tasks.build".into(), args: None, bubble: false }
+            );
+        });
     }
 }

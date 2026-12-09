@@ -47,6 +47,10 @@ fn menu_bar_items_and_view_titles_resolve_per_scope() {
 fn the_build_index_holds_workbench_messages() {
     assert!(INDEX.lines().any(|line| line == "vs/workbench/contrib/localization/common/localizationsActions\tchooseLocale\tSelect Display Language"));
     assert!(INDEX.lines().any(|line| line == "vs/workbench/services/localization/electron-browser/localeService\trestart\t&&Restart"), "an object key with a comment");
+    // The keys view_containers.rs names the view commands by.
+    for line in ["vs/workbench/services/views/browser/viewsService\tshow view\tShow {0}", "vs/workbench/services/views/browser/viewsService\ttoggle view\tToggle {0}", "vs/workbench/services/views/browser/viewsService\tfocus view\tFocus on {0} View", "vs/platform/action/common/actionCommonCategories\tview\tView"] {
+        assert!(INDEX.lines().any(|indexed| indexed == line), "{line}");
+    }
 }
 
 #[test]
