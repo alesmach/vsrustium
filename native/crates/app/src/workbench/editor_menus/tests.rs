@@ -76,6 +76,25 @@ fn the_editor_menu_moves_the_cursor_to_the_pointer_unless_a_selection_holds_it(c
 }
 
 #[gpui::test]
+fn a_right_click_on_injected_text_shows_no_menu_and_keeps_the_selection(cx: &mut TestAppContext) {
+    use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
+    let (_dir, workbench, cx) = workbench_with("editor-menu-injected", &["a.txt"], cx);
+    let hint = InjectedText { position: Position::new(0, 5), columns: 4., content: "hint".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id: 1, at_range_start: false };
+    workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().injected_text = vec![hint]);
+    let selections = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
+    let pointer = point(px(400.), px(200.));
+    let char_width = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().line_layout(0).x(1));
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_text_context_menu(0, char_width * 6.5, pointer, window, cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()));
+    assert_eq!(selections(cx), [Selection::caret(Position::new(0, 0))]);
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_text_context_menu(0, char_width * 10.2, pointer, window, cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+    assert_eq!(selections(cx), [Selection::caret(Position::new(0, 6))]);
+}
+
+#[gpui::test]
 fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("tab-menu", &["a.txt", "b.txt", "c.txt", "d.txt"], cx);
     let pointer = super::point_anchor(point(px(200.), px(50.)));
