@@ -464,8 +464,9 @@ impl Workbench {
                     let button = self.submenu_button(*submenu, Some(&crate::menus::CommandIcon::Codicon("gear".into())), item.title.clone(), context.clone(), Vec::new(), foreground, cx);
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
-                crate::menus::Entry::Submenu { submenu: submenu @ crate::menus::MenuId::EditorTitleRun, .. } => {
-                    if let Some(button) = self.split_button(*submenu, item.title.clone(), &context, resource.clone(), foreground, cx) {
+                crate::menus::Entry::Submenu { submenu: submenu @ (crate::menus::MenuId::EditorTitleRun | crate::menus::MenuId::MultiDiffEditorFileListToggle), .. } => {
+                    let exclude_primary = *submenu == crate::menus::MenuId::MultiDiffEditorFileListToggle;
+                    if let Some(button) = self.split_button(*submenu, item.title.clone(), exclude_primary, &context, resource.clone(), foreground, cx) {
                         actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                     }
                 }

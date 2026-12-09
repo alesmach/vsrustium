@@ -148,7 +148,7 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     assert_eq!(name, "abc - subject (1 file)");
 
     // The file list shows until Toggle Files hides it.
-    let visible = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListVisible"].clone());
+    let visible = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListEnabled"].clone());
     assert_eq!(visible(&workbench, cx), json!(true));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.toggleFileList", Vec::new(), window, cx)));
     assert_eq!(visible(&workbench, cx), json!(false));
@@ -161,7 +161,7 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
         let context = workbench.key_context(window);
         crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::MultiDiffEditorFilesViewAndPosition, &context)
     });
-    assert!(format!("{positions:?}").contains("On the Left") && format!("{positions:?}").contains("On the Right"), "{positions:?}");
+    assert!(format!("{positions:?}").contains("\"Left\"") && format!("{positions:?}").contains("\"Right\""), "{positions:?}");
     let list_left = |cx: &mut VisualTestContext| cx.debug_bounds("multi-diff-file-list").expect("the file list draws").left();
     let right = list_left(cx);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.positionFileListLeft", Vec::new(), window, cx)));
@@ -187,17 +187,40 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     cx.simulate_mouse_up(sash, gpui::MouseButton::Left, gpui::Modifiers::none());
     assert_eq!(list_width(cx), 260.);
 
-    // A window too narrow for 400px of diffs and 160px of list hides the list, which comes back when it fits.
+    // multiDiffEditorWithFileListWidget.ts 1.148.0: a window too narrow for 400px of diffs and 160px of list keeps the
+    // list at its minimum width; the diffs give up theirs.
     let size = cx.update(|window, _| window.bounds().size);
     cx.simulate_resize(gpui::size(px(500.), size.height));
-    // The frame after the resize measures the width; the next one lays the list out without it.
+    // The frame after the resize measures the width; the next one lays the list out with it.
     cx.run_until_parked();
     cx.update(|window, cx| drop(window.draw(cx)));
-    assert!(cx.debug_bounds("multi-diff-file-list").is_none(), "the list hides in a narrow editor");
-    assert_eq!(visible(&workbench, cx), json!(false));
+    assert_eq!(list_width(cx), 160., "the list keeps its minimum width in a narrow editor");
+    assert_eq!(visible(&workbench, cx), json!(true));
     cx.simulate_resize(size);
     cx.run_until_parked();
-    assert_eq!(visible(&workbench, cx), json!(true));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert_eq!(list_width(cx), 260.);
+
+    // actions.ts 1.148.0: Toggle Files is a split button, on `actionBar.toggledBackground` while the list shows, whose
+    // dropdown lists the view modes and the sides but not Toggle Files.
+    assert!(cx.debug_bounds("split-button-primary-multiDiffEditor.toggleFileList").is_some(), "Toggle Files is the primary");
+    let chevron = cx.debug_bounds("split-button-dropdown-MultiDiffEditorFileListToggle").unwrap().center();
+    cx.simulate_click(chevron, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let dropdown = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the chevron opens the dropdown");
+        menu.levels[0].actions.iter().map(|action| match action {
+            crate::menus::MenuAction::Command { title, checked, .. } => format!("{title}{}", if *checked { " *" } else { "" }),
+            _ => "-".into(),
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(dropdown, ["View as List *", "View as Tree", "-", "Left", "Right *"]);
+    cx.simulate_keystrokes("escape");
+    let checked = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::MultiDiffEditorFileListToggle, &context)[0].clone()
+    });
+    assert!(matches!(checked, crate::menus::MenuAction::Command { checked: true, .. }), "the primary is checked while the list shows: {checked:?}");
 
     // The layout debug state opens as a jsonl model in the side group, which then logs each change as a JSON patch.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.openLayoutDebug", Vec::new(), window, cx)));

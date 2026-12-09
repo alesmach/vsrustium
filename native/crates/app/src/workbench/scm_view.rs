@@ -1271,18 +1271,22 @@ impl Workbench {
 
     /// A split button submenu (menuEntryActionViewItem.ts `DropdownWithDefaultActionViewItem`, `togglePrimaryAction`):
     /// the command last run from its dropdown, stored per workspace as `<submenu>_lastActionId`, else the first, and
-    /// a chevron that opens the submenu. None when the submenu has no commands.
-    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+    /// a chevron that opens the submenu. None when the submenu has no commands. With `exclude_primary`
+    /// (`excludePrimaryActionFromDropdown`, no `togglePrimaryAction`) the first command stays the primary, the dropdown
+    /// leaves it out, and a checked primary paints `actionBar.toggledBackground` across both parts.
+    pub(in crate::workbench) fn split_button(&self, submenu: MenuId, submenu_title: String, exclude_primary: bool, context: &HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         let actions = crate::menus::menu_actions(&self.menus, submenu, context);
         let storage_key = format!("{submenu:?}_lastActionId");
-        let last = self.workspace_storage.lock().unwrap().get(&storage_key).map(str::to_string);
+        let last = (!exclude_primary).then(|| self.workspace_storage.lock().unwrap().get(&storage_key).map(str::to_string)).flatten();
         let commands = || actions.iter().filter_map(|action| match action {
-            crate::menus::MenuAction::Command { id, title, .. } => Some((id, title)),
+            crate::menus::MenuAction::Command { id, title, checked, .. } => Some((id, title, *checked)),
             _ => None,
         });
-        let (id, title) = commands().find(|(id, _)| last.as_ref() == Some(*id)).or_else(|| commands().next())?;
+        let (id, title, checked) = commands().find(|(id, ..)| last.as_ref() == Some(*id)).or_else(|| commands().next())?;
         let primary_selector = format!("split-button-primary-{id}");
         let primary = self.command_button(id, title.clone(), args.clone(), foreground, cx).debug_selector(move || primary_selector);
+        let primary_id = id.clone();
+        let toggled = (exclude_primary && checked).then(|| self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground")));
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let context = context.clone();
@@ -1305,17 +1309,38 @@ impl Workbench {
             .on_mouse_down(MouseButton::Left, stop_action_mouse_down)
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                let actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                let mut actions = crate::menus::menu_actions(&workbench.menus, submenu, &context);
+                if exclude_primary {
+                    actions = without_command(actions, &primary_id);
+                }
                 workbench.show_context_menu_actions(actions, &context, bounds.get(), args.clone(), window, cx);
                 if let Some(menu) = workbench.context_menu.as_mut() {
                     menu.primary_action_storage_key = Some(storage_key.clone());
+                    menu.remember_primary_action = !exclude_primary;
                 }
             }))
             .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target(gpui::SharedString::from(format!("split-button-hover-{submenu:?}")), HoverContent::Text(submenu_title), HoverOptions::action_item()));
-        Some(div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).relative().flex().flex_none().pr(px(13.)).rounded(px(5.)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
+        let button = div().id(gpui::SharedString::from(format!("split-button-{submenu:?}"))).debug_selector(move || format!("split-button-{submenu:?}")).relative().flex().flex_none().pr(px(13.)).rounded(px(5.));
+        Some(button.when_some(toggled, |button, toggled| button.bg(toggled)).hover(move |button| button.bg(hover)).child(primary).child(dropdown))
     }
 
+}
+
+/// `actions` without the command `id`, then `Separator.clean`: no separator first, last or after another.
+fn without_command(actions: Vec<crate::menus::MenuAction>, id: &str) -> Vec<crate::menus::MenuAction> {
+    let mut cleaned = Vec::new();
+    for action in actions {
+        match &action {
+            crate::menus::MenuAction::Command { id: command, .. } if command == id => continue,
+            crate::menus::MenuAction::Separator if matches!(cleaned.last(), None | Some(crate::menus::MenuAction::Separator)) => continue,
+            _ => cleaned.push(action),
+        }
+    }
+    if matches!(cleaned.last(), Some(crate::menus::MenuAction::Separator)) {
+        cleaned.pop();
+    }
+    cleaned
 }
 
 /// actionViewItems.ts `EventHelper.stop(e, true)` on mouse down: an action takes no focus and the header under it
