@@ -415,7 +415,7 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let (row, badge) = (cx.debug_bounds("scm-group-0-2").unwrap(), cx.debug_bounds("scm-group-count-0-2").unwrap());
-    assert_eq!((f32::from(row.right() - badge.right()), f32::from(badge.size.width), f32::from(badge.size.height)), (7., 19., 19.), "scm.css 1.148.0: 4px row padding and the count's 3px margin");
+    assert_eq!((f32::from(row.right() - badge.right()), f32::from(badge.size.width), f32::from(badge.size.height)), (8., 19., 19.), "scm.css: 4px row padding; modernUI padding.css: the count's spacing-size40 margin");
     let resource = cx.debug_bounds("scm-resource-0-2-1").unwrap();
     cx.simulate_mouse_move(resource.center(), None, gpui::Modifiers::none());
     cx.executor().advance_clock(std::time::Duration::from_millis(1500));

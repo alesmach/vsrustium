@@ -1056,14 +1056,15 @@ impl Workbench {
         let key = (provider.handle, group.handle);
         let selected = self.scm.selected == Some((provider.handle, group.handle, None));
         // countBadge.css under fontRamp.css: 19px high and wide at least, 10px text, 6px after the actions; scm.css
-        // 1.148.0: `padding-inline: calc((spacing-size160 - 1ch) / 2)`, tabular digits and a 3px right margin.
+        // 1.148.0: `padding-inline: calc((spacing-size160 - 1ch) / 2)` and tabular digits; modernUI padding.css: a
+        // `spacing-size40` right margin over scm.css's 3px.
         let badge_selector = format!("scm-group-count-{}-{}", provider.handle, group.handle);
         let digit_width = super::panel::text_width("0", 10., window);
         let badge = div()
             .debug_selector(move || badge_selector)
             .flex_none()
             .ml(px(6.))
-            .mr(px(3.))
+            .mr(px(4.))
             .min_w(px(19.))
             .h(px(19.))
             .px(px((16. - digit_width) / 2.))
