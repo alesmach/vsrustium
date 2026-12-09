@@ -559,8 +559,12 @@ impl Workbench {
             }
             "find-focus" => {
                 panel.find_focused = data["focused"] == true;
-                if panel.find_focused && panel.webview.as_ref().is_none_or(|webview| webview.element().is_none()) {
-                    window.blur(cx);
+                // show_find's take_keyboard reaches an element's view only while its focus handle is focused.
+                if panel.find_focused {
+                    match panel.webview.as_ref().and_then(|webview| webview.focus_handle(cx)) {
+                        Some(focus) => window.focus(&focus, cx),
+                        None => window.blur(cx),
+                    }
                 }
             }
             "find-hidden" => {
@@ -972,6 +976,19 @@ mod tests {
         assert_eq!(parsed(event("ArrowUp", "ArrowUp", false, false)), Some("up".into()));
         assert_eq!(parsed(event("Escape", "Escape", false, false)), Some("escape".into()));
         assert_eq!(parsed(event("Shift", "ShiftLeft", false, true)), None);
+    }
+
+    #[test]
+    fn host_page_prevents_only_its_editing_keys() {
+        let key = |code: u64, ctrl: bool, meta: bool, shift: bool| prevented_by_host_page(&json!({ "keyCode": code, "ctrlKey": ctrl, "metaKey": meta, "shiftKey": shift }));
+        for code in [90, 89, 80, 70, 83, 67, 86, 88] {
+            assert!(key(code, false, true, false) && key(code, true, false, false), "keyCode {code}");
+            assert!(!key(code, false, false, false), "keyCode {code} without a modifier");
+        }
+        assert!(key(45, false, false, true));
+        assert!(!key(45, false, false, false));
+        // Cmd+B, Cmd+W and F1 go back through WebKit, which GPUI dispatches from the element.
+        assert!(!key(66, false, true, false) && !key(87, false, true, false) && !key(112, false, false, false));
     }
 
     #[gpui::test]
