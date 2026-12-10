@@ -359,19 +359,22 @@ fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut Tes
 }
 
 /// `doGetPathsFromLastSession` resolves each window through `doResolveFilePath` before `doOpen` drops duplicates: a
-/// stored folder URI or workspace file with a trailing separator or `.` comes back once, on its sanitized path.
+/// stored folder URI or workspace file spelled with `.` comes back once beside its plain spelling, and one with a
+/// trailing separator comes back on its sanitized path.
 #[test]
 fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
     let (dir, local, _) = local_and_vfs("restore-sanitized");
     std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
     std::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
+    std::fs::write(dir.join("v.code-workspace"), "{}").unwrap();
     let folder = |path: &Path| WindowState { folder: Some(Uri::file(&path.to_string_lossy())), ..Default::default() };
     let file = |path: PathBuf| WindowState { workspace: Some(path), ..Default::default() };
     let workspace = dir.join("w.code-workspace");
-    let stored = [folder(&dir.join("p").join(".").join("")), folder(&dir.join("p")), file(dir.join(".").join("w.code-workspace").join("")), file(workspace.clone())];
+    let alone = dir.join("v.code-workspace");
+    let stored = [folder(&dir.join("p").join(".").join("")), folder(&dir.join("p")), file(dir.join(".").join("w.code-workspace")), file(workspace.clone()), file(alone.join(""))];
     crate::windows_state::save(&dir, None, &stored, None);
     let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window).workspace.unwrap()).collect();
     let locations: Vec<_> = restored.iter().map(|workspace| (workspace.folders.first().map(|folder| folder.uri().clone()), workspace.file.clone().map(PathBuf::into_os_string))).collect();
-    assert_eq!(locations, [(Some(local.folders[0].uri().clone()), None), (None, Some(workspace.into_os_string()))]);
+    assert_eq!(locations, [(Some(local.folders[0].uri().clone()), None), (None, Some(workspace.into_os_string())), (None, Some(alone.into_os_string()))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
