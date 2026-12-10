@@ -581,6 +581,7 @@ fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
     // Cancel.
     workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
     cx.run_until_parked();
+    assert_eq!(folders(cx), ["one", "Third", "two"], "Cancel keeps the order");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
