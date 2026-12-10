@@ -10,13 +10,14 @@ use std::time::Instant;
 use gpui::{Context, Div, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px};
 
 use super::super::Workbench;
+use super::super::add_tab::AddTabPlace;
 use super::super::list_scroll::ListId;
 use super::TabRow;
 
 /// multiEditorTabsControl.ts `TAB_WIDTH.fit`: with less room than this left beside them, sticky tabs scroll too.
 const TAB_WIDTH_FIT: f32 = 120.;
 /// `--modern-ui-connected-tab-shoulder-radius` and `--modern-ui-connected-tab-cap-radius`: 6px plus the stroke.
-pub(super) const CONNECTED_TAB_RADIUS: f32 = 7.;
+pub(in crate::workbench) const CONNECTED_TAB_RADIUS: f32 = 7.;
 /// multiEditorTabsControl.ts `MOUSE_WHEEL_EVENT_THRESHOLD` (ms) and `MOUSE_WHEEL_DISTANCE_THRESHOLD`.
 const MOUSE_WHEEL_EVENT_THRESHOLD: f32 = 150.;
 const MOUSE_WHEEL_DISTANCE_THRESHOLD: f32 = 1.5;
@@ -101,14 +102,16 @@ impl Workbench {
             false => None,
         };
         let row = |index: usize| match upper {
-            true => TabRow::Upper,
-            false => TabRow::Main { first: index == tabs.start, clip: clip.filter(|_| index == active).unwrap_or_default(), after_sticky: fixed > tabs.start },
+            true => TabRow::Upper { wrapped: false, first: index == tabs.start },
+            false => TabRow::Main { first: index == tabs.start, clip: clip.filter(|_| index == active).unwrap_or_default(), after_sticky: fixed > tabs.start, wrapped: false },
         };
         let active_id = self.editors.editors[active].model_id;
         let reveal = scrolled.contains(&active).then(|| active - fixed);
         let has_left_neighbor = active > tabs.start;
         let last = active + 1 == tabs.end;
         let (measured, laid_out) = (scroll.clone(), scroll.clone());
+        let place = if upper { AddTabPlace::UpperBar } else { AddTabPlace::AfterLastTab { gap: 0. } };
+        let add_tab = self.add_tab_button(group, place, window, cx);
         div()
             .relative()
             .flex_1()
@@ -117,13 +120,14 @@ impl Workbench {
             .flex()
             .child(canvas(move |bounds, _, _| measured.area_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
-            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.tab(index, index == active, row(index), window, cx))))
+            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))))
             // The tabs' overflow also clips vertically in GPUI, so the scrolled box reaches into the part's top
             // border row, where the active tab's fill starts.
             .child(
                 div()
                     .id((if upper { "upper-tabs" } else { "tabs" }, group as usize))
-                    .flex_1()
+                    // The add tab button follows the last tab, and stays at the bar's end while the tabs overflow.
+                    .map(|tabs| if add_tab.is_some() { tabs.flex_initial() } else { tabs.flex_1() })
                     .min_w_0()
                     .mt(px(-1.))
                     .pt(px(1.))
@@ -133,8 +137,9 @@ impl Workbench {
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)
-                    .children(scrolled.map(|index| self.tab(index, index == active, row(index), window, cx))),
+                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))),
             )
+            .children(add_tab)
             .child(self.list_scroll_layer(ListId::EditorTabs { group, upper }, cx))
             // After the tabs' prepaint: their bounds are this frame's.
             .child(

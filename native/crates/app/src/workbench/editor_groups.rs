@@ -135,6 +135,8 @@ pub(super) struct EditorGroups {
     pub(super) dragged_tab: Option<DraggedTab>,
     /// Each group's tab bars' scrolling, by group and `upper` bar; read while drawing.
     pub(super) tab_scrolls: std::cell::RefCell<HashMap<(u32, bool), super::editor_view::tab_scroll::TabScroll>>,
+    /// Each group's tab widths as laid out, for wrapping its tabs.
+    pub(super) tab_wraps: std::cell::RefCell<HashMap<u32, super::editor_view::tab_wrap::TabWrap>>,
     /// multiEditorTabsControl.ts `lastMouseWheelEventTime`.
     pub(super) last_tab_wheel: Cell<Option<std::time::Instant>>,
     /// The group whose title `...` opened the context menu: its button keeps `.monaco-dropdown.active` while it shows.
@@ -1056,6 +1058,13 @@ impl Workbench {
             }))
     }
 
+    /// multiEditorTabsControl.ts: a tab dropped on the add tab button goes after the last tab.
+    pub(super) fn drop_tab_at_end(&mut self, dragged: &DraggedTab, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_groups.drop_target = None;
+        let count = self.with_group(group, |workbench| workbench.editors.editors.len());
+        self.move_dragged_tab(dragged, group, Some(count), window, cx);
+    }
+
     pub(super) fn dragged_tab(&self, group: u32, index: usize, cx: &Context<Self>) -> DraggedTab {
         let tab = &self.editors.group_tabs(group).0[index];
         DraggedTab {
@@ -1086,7 +1095,10 @@ impl Workbench {
     /// The drop area of a group (below its tabs): the half it would split into, or the whole of it.
     fn group_drop_area(&self, group: u32, body: Div, cx: &mut Context<Self>) -> Stateful<Div> {
         // editorDropTarget.ts `getDropAreaOffsetHeight`: below the tabs of a group with editors.
-        let title_height = if self.editors.group_tabs(group).0.is_empty() { 0. } else { 32. };
+        let title_height = match self.editors.group_tabs(group).0.is_empty() {
+            true => 0.,
+            false => self.wrapped_title_height(group).unwrap_or(32.),
+        };
         let target = self.editor_groups.drop_target.filter(|(over, _)| *over == group && cx.has_active_drag());
         let prefer_vertical = self.side_by_side_direction() == Direction::Right;
         let rect = target.map(|(_, direction)| match direction {
