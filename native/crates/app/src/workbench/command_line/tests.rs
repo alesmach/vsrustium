@@ -224,12 +224,58 @@ fn a_missing_file_opens_untitled_and_is_created_on_save(cx: &mut TestAppContext)
     assert!(!marker.exists());
 }
 
-/// extpath.ts `sanitizeFilePath`: absolute against the cwd, `path.normalize`d, without trailing separators but the root's.
-#[cfg(unix)]
+/// extpath.test.ts 'sanitizeFilePath', and a leading `//` kept only while a test emulates Windows' UNC checks.
 #[test]
 fn a_command_line_path_is_sanitized() {
     let sanitized = |candidate: &str, cwd: &str| super::sanitize_file_path(Path::new(candidate), Path::new(cwd)).into_os_string().into_string().unwrap();
-    let cases = [("p/", "/home/u"), ("./p/.", "/home/u"), ("p//q/../", "/home/u"), ("/abs/p/", "/home/u"), ("..", "/home/u/q"), ("/", "/home"), ("/..", "/"), ("../..", "/a"), ("//host/share/./a/", "/")];
-    let expected = ["/home/u/p", "/home/u/p", "/home/u/p", "/abs/p", "/home/u", "/", "/", "/", "//host/share/a"];
-    assert_eq!(cases.map(|(candidate, cwd)| sanitized(candidate, cwd)), expected);
+    #[cfg(windows)]
+    let cases = [
+        (".", r"C:\the\cwd", r"C:\the\cwd"),
+        ("", r"C:\the\cwd", r"C:\the\cwd"),
+        ("C:", r"C:\the\cwd", r"C:\"),
+        (r"C:\", r"C:\the\cwd", r"C:\"),
+        (r"C:\\", r"C:\the\cwd", r"C:\"),
+        (r"C:\folder\my.txt", r"C:\the\cwd", r"C:\folder\my.txt"),
+        (r"C:\folder\my", r"C:\the\cwd", r"C:\folder\my"),
+        (r"C:\folder\..\my", r"C:\the\cwd", r"C:\my"),
+        (r"C:\folder\my\", r"C:\the\cwd", r"C:\folder\my"),
+        (r"C:\folder\my\\\", r"C:\the\cwd", r"C:\folder\my"),
+        ("my.txt", r"C:\the\cwd", r"C:\the\cwd\my.txt"),
+        (r"my.txt\", r"C:\the\cwd", r"C:\the\cwd\my.txt"),
+        (r"\\localhost\folder\my", r"C:\the\cwd", r"\\localhost\folder\my"),
+        (r"\\localhost\folder\my\", r"C:\the\cwd", r"\\localhost\folder\my"),
+    ];
+    #[cfg(not(windows))]
+    let cases = [
+        (".", "/the/cwd", "/the/cwd"),
+        ("", "/the/cwd", "/the/cwd"),
+        ("/", "/the/cwd", "/"),
+        ("/folder/my.txt", "/the/cwd", "/folder/my.txt"),
+        ("/folder/my", "/the/cwd", "/folder/my"),
+        ("/folder/../my", "/the/cwd", "/my"),
+        ("/folder/my/", "/the/cwd", "/folder/my"),
+        ("/folder/my///", "/the/cwd", "/folder/my"),
+        ("my.txt", "/the/cwd", "/the/cwd/my.txt"),
+        ("my.txt/", "/the/cwd", "/the/cwd/my.txt"),
+        ("//host/share/./a/", "/", "/host/share/a"),
+        ("/..", "/", "/"),
+    ];
+    for (candidate, cwd, expected) in cases {
+        assert_eq!(sanitized(candidate, cwd), expected, "{candidate:?} in {cwd:?}");
+    }
+    #[cfg(not(windows))]
+    {
+        files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+        let unc = sanitized("//host/share/./a/", "/");
+        files::unc::restrict_unc_access_on_this_thread(None);
+        assert_eq!(unc, "//host/share/a");
+    }
+}
+
+/// `doResolveFilePath` sanitizes a command line path before the disk check, so a file to create has its sanitized path.
+#[test]
+fn a_command_line_file_to_create_is_sanitized() {
+    let cwd = std::env::temp_dir().join(format!("vsrustium-cli-create-{}", std::process::id()));
+    let paths = ["new/../n.txt", "n.txt/"].map(|arg| command_line(&[arg], &cwd).files.open[0].path.clone().into_os_string());
+    assert_eq!(paths, [cwd.join("n.txt").into_os_string(), cwd.join("n.txt").into_os_string()]);
 }

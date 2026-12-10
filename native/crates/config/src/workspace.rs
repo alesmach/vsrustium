@@ -403,7 +403,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.code-workspace");
         std::fs::write(&file, r#"{ "folders": [{ "path": "." }], "transient": true }"#).unwrap();
-        assert_eq!((Workspace::open(file.clone()).folders.len(), Workspace::open(file.clone()).transient), (1, true));
+        let opened = Workspace::open(file.clone());
+        assert_eq!((opened.folders.len(), opened.transient), (1, true));
         assert_eq!(Workspace::unread(file.clone()), Workspace { file: Some(file), folders: Vec::new(), transient: false });
         assert_eq!(Workspace::unread(dir.clone()), Workspace::open(dir.clone()));
         std::fs::remove_dir_all(dir).unwrap();

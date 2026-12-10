@@ -93,8 +93,9 @@ impl CommandLine {
 }
 
 /// extpath.ts `sanitizeFilePath`: `candidate` made absolute against `cwd`, normalized (`.` dropped, `..` resolved) and
-/// without trailing separators but the root's. A drive letter alone is its root on Windows. A leading `//` stays, as a
-/// UNC root does on Windows (a `Prefix` there), so the UNC host checks see it on every platform.
+/// without trailing separators but the root's. A drive letter alone is its root on Windows. Elsewhere a leading `//`
+/// is one `/` (`posix.normalize`), except while a test emulates Windows' UNC checks, for which it is a UNC root as
+/// Windows keeps `\\host\share`.
 pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
     let joined = cwd.join(candidate);
     let mut sanitized = PathBuf::new();
@@ -110,7 +111,7 @@ pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
         sanitized.push(std::path::MAIN_SEPARATOR_STR);
     }
     let bytes = joined.as_os_str().as_encoded_bytes();
-    match cfg!(not(windows)) && bytes.starts_with(b"//") && !bytes.starts_with(b"///") {
+    match cfg!(not(windows)) && files::unc::is_unc_access_restricted() && bytes.starts_with(b"//") && !bytes.starts_with(b"///") {
         true => [std::ffi::OsStr::new("/"), sanitized.as_os_str()].into_iter().collect::<std::ffi::OsString>().into(),
         false => sanitized,
     }
