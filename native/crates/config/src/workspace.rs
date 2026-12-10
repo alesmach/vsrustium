@@ -337,7 +337,9 @@ mod tests {
             assert_eq!(Workspace::folder(latin1.clone()).folders[0].fs_path(), latin1, "a non-UTF-8 name is kept, not made lossy");
         }
         assert_eq!(folders(json!([{ "uri": "file://////tmp" }])), pairs(&[("////tmp", "tmp")]), "a uri entry URI.parse rejects still opens as its path");
-        assert_eq!(Workspace::folder(PathBuf::from("////tmp")).folders[0].fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
+        let rejected = &Workspace::folder(PathBuf::from("////tmp")).folders[0];
+        assert_eq!(rejected.fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
+        assert_eq!((rejected.uri().scheme.as_str(), rejected.uri().path.as_str(), rejected.local_path()), ("file", "////tmp", Some(Path::new("////tmp"))), "as a `file` folder of that path");
         let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
         assert_eq!((vfs.uri().scheme.as_str(), vfs.uri().authority.as_str(), vfs.fs_path()), ("vscode-vfs", "github", Path::new("/home/p")));
     }
@@ -362,6 +364,13 @@ mod tests {
         );
         assert_eq!(updated_folders(configured, file, &[add("/nonexistent/src", None)], &[], Some(9)).unwrap().last(), Some(&json!({ "path": "." })));
         assert_eq!(updated_folders(&configured[..2], file, &[add("/nonexistent/src/a", None)], &[], None), None, "a folder already there is not added");
+        let dir = std::env::temp_dir().join(format!("vsrustium-updated-folders-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("file.txt"), "").unwrap();
+        let workspace_file = dir.join("w.code-workspace");
+        let added = |path: &str| updated_folders(&[], &workspace_file, &[add(&dir.join(path).to_string_lossy(), None)], &[], None);
+        assert_eq!((added("file.txt"), added("folder")), (None, Some(vec![json!({ "path": "folder" })])), "a file is not added, a folder is");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
