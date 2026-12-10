@@ -179,9 +179,11 @@ impl Workbench {
         });
     }
 
-    /// The local path of the open folder, or of the `.code-workspace` file of a multi-root window.
+    /// The local path a window is found by: its workspace file or its `file` folder. None for a folder of another
+    /// scheme, which no local path equals (windowsFinder.ts `findWindowOnWorkspaceOrFolder` compares URIs).
     pub(super) fn workspace_location(&self) -> Option<PathBuf> {
-        self.workspace().and_then(local_location)
+        let workspace = self.workspace()?;
+        workspace.file.clone().or_else(|| workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf))
     }
 
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
@@ -420,12 +422,6 @@ pub fn recent_openable(entry: &Value) -> Openable {
         Some(RecentKind::File) => Openable::File(path),
         _ => Openable::Workspace(path),
     }
-}
-
-/// The local path a window is found by: its workspace file or its `file` folder. None for a folder of another scheme,
-/// which no local path equals (windowsFinder.ts `findWindowOnWorkspaceOrFolder` compares URIs).
-fn local_location(workspace: &config::workspace::Workspace) -> Option<PathBuf> {
-    workspace.file.clone().or_else(|| workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf))
 }
 
 /// `toQuickPick`: the label split into name and parent path, and the entry's button.
