@@ -15,6 +15,7 @@ use crate::languages::Languages;
 use crate::quick_input::Event;
 use crate::theme::load_theme;
 use crate::uri::Uri;
+use crate::windows_state::WindowState;
 use crate::workbench::Workbench;
 
 fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyWindowHandle) {
@@ -334,7 +335,7 @@ fn a_folder_of_another_scheme_comes_back_from_the_last_session(cx: &mut TestAppC
     let gone = Uri::file(&dir.join("gone").to_string_lossy());
     let vfs = crate::vfs(&dir.join("gone"));
     std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
-    let window = |folder: &Uri| crate::windows_state::WindowState { folder: Some(folder.clone()), ..Default::default() };
+    let window = |folder: &Uri| WindowState { folder: Some(folder.clone()), ..Default::default() };
     crate::windows_state::save(&dir, None, &[window(local.folders[0].uri()), window(&gone), window(&vfs)], None);
     for window in crate::last_session_windows(&dir, false, false) {
         cx.update(|cx| open_request_window(crate::restored_request(window), cx));
@@ -363,10 +364,10 @@ fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut Tes
 fn a_window_of_the_last_session_comes_back_on_its_sanitized_path() {
     let (dir, local, _) = local_and_vfs("restore-sanitized");
     std::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
-    let stored = Uri::file(&format!("{}/./", dir.join("p").display()));
-    let folder = crate::restored_request(crate::windows_state::WindowState { folder: Some(stored), ..Default::default() }).workspace.unwrap();
+    let stored = Uri::file(&dir.join("p").join(".").join("").to_string_lossy());
+    let folder = crate::restored_request(WindowState { folder: Some(stored), ..Default::default() }).workspace.unwrap();
     assert_eq!(folder.folders[0].uri(), local.folders[0].uri());
-    let file = crate::restored_request(crate::windows_state::WindowState { workspace: Some(dir.join("./w.code-workspace/")), ..Default::default() }).workspace.unwrap().file.unwrap();
+    let file = crate::restored_request(WindowState { workspace: Some(dir.join(".").join("w.code-workspace").join("")), ..Default::default() }).workspace.unwrap().file.unwrap();
     assert_eq!(file.as_os_str(), dir.join("w.code-workspace").as_os_str());
     std::fs::remove_dir_all(dir).unwrap();
 }

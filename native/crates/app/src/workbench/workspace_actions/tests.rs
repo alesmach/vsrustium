@@ -320,7 +320,7 @@ fn an_opened_or_recent_folder_with_a_trailing_separator_is_sanitized(cx: &mut Te
         run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join(path)), json!(true)]).unwrap();
     }
     assert_eq!(window_folders(cx).len(), 2, "one window on the folder");
-    let recent = json!({ "folderUri": format!("{}/", crate::uri::Uri::file(&dir.join("project").to_string_lossy()).to_string(false)) });
+    let recent = json!({ "folderUri": crate::uri::Uri::file(&dir.join("project").join("").to_string_lossy()).to_string(false) });
     assert_eq!(super::recent_openable(&recent).path().as_os_str(), dir.join("project").as_os_str());
     let _ = std::fs::remove_dir_all(&dir);
 }
