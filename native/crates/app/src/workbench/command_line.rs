@@ -111,7 +111,7 @@ pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
         sanitized.push(std::path::MAIN_SEPARATOR_STR);
     }
     let bytes = joined.as_os_str().as_encoded_bytes();
-    match cfg!(not(windows)) && files::unc::is_unc_access_restricted() && bytes.starts_with(b"//") && !bytes.starts_with(b"///") {
+    match cfg!(not(windows)) && bytes.starts_with(b"//") && !bytes.starts_with(b"///") && files::unc::is_unc_access_restricted() {
         true => [std::ffi::OsStr::new("/"), sanitized.as_os_str()].into_iter().collect::<std::ffi::OsString>().into(),
         false => sanitized,
     }
