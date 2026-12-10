@@ -418,6 +418,27 @@ fn recommendation_pickers_list_file_folders_only(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// workspaceExtensionsConfig.ts `pickWorkspaceOrFolders`: the toggle's picks are pickable (`canPickMany`), so
+/// checking `other` and `Workspace` and accepting writes the recommendation to those two only.
+#[gpui::test]
+fn accepting_a_recommendation_toggle_pick_writes_the_checked_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("recommend-accept", &["folder", "other"], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_workspace_recommendation("pub.new", window, cx));
+    cx.run_until_parked();
+    // The first SelectNext focuses `folder`, the second `other`, the third `Workspace`.
+    let (next, toggle) = ("workbench.action.quickOpenSelectNext", "workbench.action.quickPickManyToggle");
+    for command in [next, next, toggle, next, toggle, "workbench.action.acceptSelectedQuickOpenItem"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    }
+    let recommended = |folder: &str| crate::extension_recommendations::read_folder_config(&dir.join(folder)).recommendations.unwrap_or_default();
+    assert_eq!(recommended("other"), ["pub.other", "pub.new"]);
+    assert_eq!(recommended("folder"), ["pub.folder"]);
+    let workspace = crate::extension_recommendations::read_workspace_file_config(&dir.join("w.code-workspace")).and_then(|config| config.recommendations);
+    assert_eq!(workspace, Some(vec!["pub.new".to_owned()]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractTaskService.ts `_runConfigureTasks`: with only user tasks configured the template entry shows too
 /// ("If the only configured tasks are user tasks, then we should also show the option to create from a template").
 #[gpui::test]
