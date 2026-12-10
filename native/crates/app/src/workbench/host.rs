@@ -375,7 +375,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         None => {}
     }
     cx.defer(move |cx| {
-        let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].fs_path().to_path_buf()));
+        let location = request.workspace.as_ref().and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders[0].local_path().map(|path| path.to_path_buf())));
         let existing = location.and_then(|location| window_on(&location, None, cx));
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {

@@ -92,6 +92,9 @@ impl CommandLine {
     }
 }
 
+/// The user data folder whose backups and workspace storage `sanitize_file_path` moves; main.rs sets it.
+pub(crate) static USER_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// extpath.ts `sanitizeFilePath`: `candidate` made absolute against `cwd`, normalized (`.` dropped, `..` resolved) and
 /// without trailing separators but the root's. A drive letter alone is its root on Windows. Elsewhere a leading `//`
 /// is one `/` (`posix.normalize`), except while a test emulates Windows' UNC checks, for which it is a UNC root as
@@ -115,9 +118,34 @@ pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
         sanitized.push(std::path::MAIN_SEPARATOR_STR);
     }
     let bytes = joined.as_os_str().as_encoded_bytes();
-    match cfg!(not(windows)) && bytes.starts_with(b"//") && !bytes.starts_with(b"///") && files::unc::is_unc_access_restricted() {
+    let sanitized = match cfg!(not(windows)) && bytes.starts_with(b"//") && !bytes.starts_with(b"///") && files::unc::is_unc_access_restricted() {
         true => [std::ffi::OsStr::new("/"), sanitized.as_os_str()].into_iter().collect::<std::ffi::OsString>().into(),
         false => sanitized,
+    };
+    // `Path` equality ignores a trailing `.` or `/`; the id hashes the bytes.
+    if joined.as_os_str() != sanitized.as_os_str()
+        && let Some(user_data) = USER_DATA.get()
+    {
+        move_workspace_data(user_data, &joined, &sanitized);
+    }
+    sanitized
+}
+
+/// Until paths were sanitized on open and restore, a window kept its path as given (`code .` stored `<cwd>/.`) and its
+/// workspace id hashed those bytes: its backups and workspace storage move to the sanitized path's id, unless that id
+/// has its own.
+fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
+    let id = |path: &Path| exthost::session::workspace_id(&config::workspace::Workspace::unread(path.to_path_buf()));
+    let (old, new) = (id(given), id(sanitized));
+    for home in [user_data.join("Backups"), user_data.join("User/workspaceStorage")] {
+        let (from, to) = (home.join(&old), home.join(&new));
+        // `symlink_metadata`: a dangling link at `to` is data too.
+        if from.is_dir()
+            && to.symlink_metadata().is_err()
+            && let Err(error) = std::fs::rename(&from, &to)
+        {
+            eprintln!("[workspaces] moving {} to {}: {error}", from.display(), to.display());
+        }
     }
 }
 

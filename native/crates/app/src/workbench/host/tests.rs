@@ -378,3 +378,28 @@ fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
     assert_eq!(locations, [(Some(local.folders[0].uri().clone()), None), (None, Some(workspace.into_os_string())), (None, Some(alone.into_os_string()))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Before paths were sanitized `code .` stored `<cwd>/.`, and the window's id hashed those bytes: on restore its hot-exit
+/// backups move to the sanitized folder's id, and workspace storage already under that id stays as it is.
+#[test]
+fn a_window_stored_with_a_dot_keeps_its_hot_exit_backups() {
+    let (dir, local, _) = local_and_vfs("restore-dot-backups");
+    assert_eq!(super::super::command_line::USER_DATA.get_or_init(|| dir.clone()), &dir, "the one test that sets it");
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    let given = dir.join("p").join(".");
+    let old = exthost::session::workspace_id(&config::workspace::Workspace::folder(given.clone()));
+    let new = exthost::session::workspace_id(&local);
+    assert_ne!(old, new);
+    crate::backups::write(&dir.join("Backups").join(&old), &Uri::file(&dir.join("p/a.txt").to_string_lossy()), "", None, b"unsaved").unwrap();
+    for (id, state) in [(&old, "old"), (&new, "new")] {
+        std::fs::create_dir_all(dir.join("User/workspaceStorage").join(id)).unwrap();
+        std::fs::write(dir.join("User/workspaceStorage").join(id).join("state.vscdb"), state).unwrap();
+    }
+    crate::windows_state::save(&dir, None, &[WindowState { folder: Some(Uri::file(&given.to_string_lossy())), ..Default::default() }], None);
+    let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window).workspace.unwrap()).collect();
+    assert_eq!(restored, [local]);
+    assert_eq!(crate::backups::list(&dir.join("Backups").join(&new)).len(), 1, "the backup is under the restored window's id");
+    let state = |id: &str| std::fs::read_to_string(dir.join("User/workspaceStorage").join(id).join("state.vscdb")).unwrap();
+    assert_eq!((state(&old), state(&new)), ("old".into(), "new".into()), "nothing is overwritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
