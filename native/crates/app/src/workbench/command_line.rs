@@ -97,7 +97,11 @@ impl CommandLine {
 /// is one `/` (`posix.normalize`), except while a test emulates Windows' UNC checks, for which it is a UNC root as
 /// Windows keeps `\\host\share`.
 pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
-    let joined = cwd.join(candidate);
+    // `isAbsolute`: on Windows a root without a drive (`\folder`) is absolute too.
+    let joined = match candidate.has_root() {
+        true => candidate.to_path_buf(),
+        false => cwd.join(candidate),
+    };
     let mut sanitized = PathBuf::new();
     for component in joined.components() {
         match component {

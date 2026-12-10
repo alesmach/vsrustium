@@ -153,8 +153,16 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
     };
     windows.extend(last_active);
     let mut restore: Vec<WindowState> = Vec::new();
-    for window in windows {
-        // windowsMainService.ts `resolveOpenable`: only a `file` folder is checked on disk (`doResolveFilePath`).
+    for mut window in windows {
+        // windowsMainService.ts `resolveOpenable`: a `file` path is sanitized (`doResolveFilePath`) before the disk check
+        // and the duplicate check, which `doOpen` runs on the resolved workspaces (`distinct`).
+        let sanitized = crate::workbench::command_line::sanitized;
+        window.workspace = window.workspace.map(|file| sanitized(&file));
+        window.folder = window.folder.map(|folder| match folder.scheme == "file" {
+            true => Uri::file(&sanitized(Path::new(&folder.fs_path())).to_string_lossy()),
+            false => folder,
+        });
+        // Only a `file` folder is checked on disk.
         let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
         let empty_with_backups = window.backup_path.is_some() && setting != "folders";
         if !has_workspace && !empty_with_backups {

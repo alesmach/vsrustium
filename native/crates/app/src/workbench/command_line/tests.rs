@@ -244,6 +244,7 @@ fn a_command_line_path_is_sanitized() {
         (r"my.txt\", r"C:\the\cwd", r"C:\the\cwd\my.txt"),
         (r"\\localhost\folder\my", r"C:\the\cwd", r"\\localhost\folder\my"),
         (r"\\localhost\folder\my\", r"C:\the\cwd", r"\\localhost\folder\my"),
+        (r"\folder\my\", r"C:\the\cwd", r"\folder\my"),
     ];
     #[cfg(not(windows))]
     let cases = [
