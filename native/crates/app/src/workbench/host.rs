@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use config::workspace::Workspace;
 use exthost::Waker;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
@@ -272,9 +273,17 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         Err(error) => return eprintln!("[windows] {error}"),
     };
     let profile = CliProfile::from_args(&args, launched_from_cli);
-    let CommandLine { workspaces, folders_to_add, files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
+    let CommandLine { workspaces, folder_uris, folders_to_add, mut files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
     let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));
+    // shortcut: a `--folder-uri` opens in a new window, without `window.openFoldersInNewWindow`; reuse a window when a provider-backed folder is common.
+    for uri in folder_uris.iter().cloned() {
+        let files = std::mem::take(&mut files);
+        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
+    }
+    if parsed.positional.is_empty() && !folder_uris.is_empty() {
+        return;
+    }
     if parsed.positional.is_empty() {
         let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
         match last_active.filter(|_| !in_new_window) {
@@ -290,7 +299,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         && let Some(handle) = last_active
     {
         drop(handle.update(cx, |workbench, window, cx| {
-            if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| (folder, None)).collect(), None, window, cx) {
+            if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| super::workspace_editing::file_folder_to_add(folder, None)).collect(), None, window, cx) {
                 workbench.notify_error(error);
             }
             window.activate_window();

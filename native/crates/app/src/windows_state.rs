@@ -360,4 +360,14 @@ mod tests {
         assert!(to_restore("none", None, opened).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn a_virtual_folder_window_is_stored_and_restored_by_its_uri() {
+        let dir = scratch("virtual");
+        let memfs = WindowState { folder: Some(Uri::parse("memfs:/sample").unwrap()), ..WindowState::default() };
+        save(&dir, Some(&memfs), &[], None);
+        assert_eq!(load(&dir).0, Some(memfs.clone()));
+        assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

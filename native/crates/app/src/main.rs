@@ -232,7 +232,7 @@ fn main() -> anyhow::Result<()> {
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
     let command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
-    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open);
+    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
     let files = command_line.files;
     let development = ExtensionDevelopment::from_args(&args)?;
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
@@ -282,7 +282,7 @@ fn main() -> anyhow::Result<()> {
     // CFBundleDocumentTypes the files and folders opened from Finder or dropped on the Dock as `file://` urls.
     let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
     application.on_open_urls(move |opened| drop(url_sender.unbounded_send(opened)));
-    let no_cli_paths = positional.is_empty();
+    let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
         workbench::accessibility::watch_assistive_apps(cx);
@@ -460,7 +460,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let disabled = {
         let mut profile = storage.profile.lock().unwrap();
         let mut workspace_storage = storage.workspace.lock().unwrap();
-        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref())
+        workbench::extensions_view::disabled_at_startup(&installed, &mut profile, workspace.is_some().then_some(&mut *workspace_storage), &developed, bisect.as_ref(), None)
     };
     extensions.retain(|extension| !disabled.contains(&extension.id));
     let load_settings = |extensions: &[ScannedExtension]| {
@@ -488,6 +488,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         empty_window_trusted: setting("security.workspace.trust.emptyWindow") == Some(json!(true)),
         workspace_storage: &mut storage.workspace.lock().unwrap(),
     });
+    let virtual_workspace = workspace.as_ref().filter(|workspace| workspace.is_virtual()).map(|_| setting("extensions.supportVirtualWorkspaces").unwrap_or_default());
     if !workspace_trust.is_trusted() {
         let configured = setting("extensions.supportUntrustedWorkspaces").unwrap_or_default();
         let count = extensions.len();
@@ -496,6 +497,17 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             settings = load_settings(&extensions);
         }
         settings.update_workspace_trust(false);
+    }
+    // extensionEnablementService.ts `_isDisabledByVirtualWorkspace`, read once the settings hold the user's value.
+    if let Some(configured) = &virtual_workspace {
+        let disabled = {
+            let mut profile = storage.profile.lock().unwrap();
+            workbench::extensions_view::disabled_at_startup(&extensions, &mut profile, Some(&mut *storage.workspace.lock().unwrap()), &developed, bisect.as_ref(), Some(configured))
+        };
+        if !disabled.is_empty() {
+            extensions.retain(|extension| !disabled.contains(&extension.id));
+            settings = load_settings(&extensions);
+        }
     }
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,

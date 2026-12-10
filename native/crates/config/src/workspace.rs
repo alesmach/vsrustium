@@ -96,6 +96,15 @@ impl Workspace {
         Workspace { file: None, folders: vec![WorkspaceFolder::file(path, name)], transient: false }
     }
 
+    /// A folder by its URI (`--folder-uri`, `vscode.openFolder`): a `file` one as `folder`.
+    pub fn folder_uri(uri: Uri) -> Workspace {
+        if uri.scheme == "file" {
+            return Workspace::folder(PathBuf::from(uri.fs_path()));
+        }
+        let name = uri.basename_or_authority().to_owned();
+        Workspace { file: None, folders: vec![WorkspaceFolder::new(uri, name)], transient: false }
+    }
+
     /// A workspace file that cannot be read or parsed has no folders, as `WorkspaceConfigurationModelParser` leaves them.
     pub fn from_file(file: PathBuf) -> Workspace {
         let content = std::fs::read_to_string(&file).unwrap_or_default();
@@ -115,6 +124,23 @@ impl Workspace {
             .max_by_key(|folder| folder.fs_path().components().count())
     }
 
+    /// virtualWorkspace.ts `getVirtualWorkspaceLocation`: the first folder's URI when every folder is virtual. The
+    /// workspace file is always on the disk here.
+    pub fn virtual_location(&self) -> Option<&Uri> {
+        let first = self.folders.first()?;
+        self.folders.iter().all(|folder| is_virtual_resource(folder.uri())).then_some(first.uri())
+    }
+
+    /// `isVirtualWorkspace`.
+    pub fn is_virtual(&self) -> bool {
+        self.virtual_location().is_some()
+    }
+
+    /// `hasVirtualWorkspaceContent`: any folder is virtual.
+    pub fn has_virtual_content(&self) -> bool {
+        self.folders.iter().any(|folder| is_virtual_resource(folder.uri()))
+    }
+
     /// `ILabelService.getWorkspaceLabel` (medium verbosity): the folder name, or the file name without the
     /// extension and " (Workspace)".
     pub fn label(&self) -> String {
@@ -130,6 +156,11 @@ impl Workspace {
     }
 }
 
+/// virtualWorkspace.ts `isVirtualResource`.
+pub fn is_virtual_resource(uri: &Uri) -> bool {
+    uri.scheme != "file" && uri.scheme != "vscode-remote"
+}
+
 /// `isUntitledWorkspace`: `<user data>/Workspaces/<id>/workspace.json`. Read from the path's shape, as the
 /// config crate does not know the user data folder.
 pub fn is_untitled_workspace(file: &Path) -> bool {
@@ -137,7 +168,7 @@ pub fn is_untitled_workspace(file: &Path) -> bool {
     file.file_name().is_some_and(|name| name == UNTITLED_WORKSPACE_NAME) && home.and_then(Path::file_name).is_some_and(|name| name == "Workspaces")
 }
 
-/// `toWorkspaceFolders`: `path` entries resolved against the workspace file's folder, `file:` `uri` entries,
+/// `toWorkspaceFolders`: `path` entries resolved against the workspace file's folder, `uri` entries of any scheme,
 /// duplicates dropped.
 pub fn to_workspace_folders(configured: &[Value], workspace_file: &Path) -> Vec<WorkspaceFolder> {
     stored_folders(configured, workspace_file).into_iter().map(|(folder, _)| folder).collect()
@@ -152,8 +183,16 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
         let path = match (configured["path"].as_str(), configured["uri"].as_str()) {
             (Some(""), _) => None,
             (Some(path), _) => Some(resolve(relative_to, path)),
-            // shortcut: only `file:` URIs; a folder of another scheme needs the extension file system providers in the tree.
-            (None, Some(uri)) => uri.strip_prefix("file://").map(|rest| PathBuf::from(percent_decode(&rest[rest.find('/').unwrap_or(rest.len())..]))),
+            (None, Some(uri)) if uri.starts_with("file://") => uri.strip_prefix("file://").map(|rest| PathBuf::from(percent_decode(&rest[rest.find('/').unwrap_or(rest.len())..]))),
+            (None, Some(uri)) => {
+                let Ok(uri) = Uri::parse(uri) else { continue };
+                if folders.iter().any(|(folder, _)| folder.uri() == &uri) {
+                    continue;
+                }
+                let name = name.map(str::to_owned).unwrap_or_else(|| uri.basename_or_authority().to_owned());
+                folders.push((WorkspaceFolder::new(uri, name), configured.clone()));
+                continue;
+            }
             (None, None) => None,
         };
         let Some(path) = path else { continue };
@@ -169,7 +208,7 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
 /// configurationService.ts `doUpdateFolders` on the workspace file's `folders`: the entries of the folders left
 /// after `to_remove`, then `to_add` (folder and name) at `index` or the end, skipping folders already there and
 /// paths that are not folders. `None` when nothing changed.
-pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(PathBuf, Option<String>)], to_remove: &[PathBuf], index: Option<usize>) -> Option<Vec<Value>> {
+pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(WorkspaceFolder, Option<String>)], to_remove: &[PathBuf], index: Option<usize>) -> Option<Vec<Value>> {
     let current = stored_folders(configured, workspace_file);
     let removed = |path: &Path| to_remove.iter().any(|remove| comparison_key(remove) == comparison_key(path));
     let mut entries: Vec<Value> = current.iter().filter(|(folder, _)| !removed(folder.fs_path())).map(|(_, entry)| entry.clone()).collect();
@@ -177,9 +216,15 @@ pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(P
     let config_folder = workspace_file.parent().unwrap_or(Path::new("/"));
     let kept = to_workspace_folders(&entries, workspace_file);
     let mut added = Vec::new();
-    for (path, name) in to_add {
+    for (folder, name) in to_add {
+        let Some(path) = folder.local_path() else {
+            if !kept.iter().any(|kept| kept.uri() == folder.uri()) {
+                added.push(stored_uri_folder(folder.uri(), name.as_deref()));
+            }
+            continue;
+        };
         // A path that cannot be read is added, as the `stat` error is ignored.
-        if kept.iter().any(|folder| comparison_key(folder.fs_path()) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
+        if kept.iter().filter_map(WorkspaceFolder::local_path).any(|kept| comparison_key(kept) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
             continue;
         }
         added.push(stored_folder(path, false, name.as_deref(), config_folder));
@@ -210,6 +255,16 @@ pub fn stored_folder(folder: &Path, force_absolute: bool, name: Option<&str>, co
     Value::Object(entry)
 }
 
+/// `getStoredWorkspaceFolder` for a folder of another scheme: its URI, unencoded, after the name when given.
+pub fn stored_uri_folder(uri: &Uri, name: Option<&str>) -> Value {
+    let mut entry = serde_json::Map::new();
+    if let Some(name) = name {
+        entry.insert("name".into(), Value::String(name.to_owned()));
+    }
+    entry.insert("uri".into(), Value::String(uri.to_string(true)));
+    Value::Object(entry)
+}
+
 /// `rewriteWorkspaceFileForNewLocation`: the workspace file's text with its folders stored for `target`, relative
 /// where possible when it was untitled, else absolute as they were; the rest of the text kept.
 pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> String {
@@ -220,6 +275,10 @@ pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> 
     let mut rewritten = Vec::new();
     for entry in &configured {
         let Some((folder, _)) = stored_folders(std::slice::from_ref(entry), source).into_iter().next() else { continue };
+        if folder.local_path().is_none() {
+            rewritten.push(entry.clone());
+            continue;
+        }
         let absolute = !from_untitled && entry["path"].as_str().is_none_or(|path| path.starts_with('/'));
         rewritten.push(stored_folder(folder.fs_path(), absolute, entry["name"].as_str(), target_folder));
     }
@@ -364,6 +423,34 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_is_virtual_when_every_folder_is_of_another_scheme() {
+        let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
+        let remote = WorkspaceFolder::new(Uri::parse("vscode-remote://ssh/home/p").unwrap(), "p".into());
+        let local = WorkspaceFolder::file(PathBuf::from("/src"), "src".into());
+        let workspace = |folders: Vec<WorkspaceFolder>| Workspace { file: None, folders, transient: false };
+        assert_eq!(workspace(vec![vfs.clone()]).virtual_location().map(|uri| uri.authority.as_str()), Some("github"));
+        assert!(!workspace(vec![vfs.clone(), local.clone()]).is_virtual(), "a local folder beside it");
+        assert!(workspace(vec![vfs.clone(), local.clone()]).has_virtual_content());
+        assert!(!workspace(vec![remote]).is_virtual(), "vscode-remote is not virtual");
+        assert!(!workspace(vec![local]).is_virtual());
+        assert!(!workspace(Vec::new()).is_virtual());
+    }
+
+    #[test]
+    fn a_uri_folder_of_another_scheme_opens_as_its_uri() {
+        let configured = json!([{ "uri": "memfs:/sample-folder" }, { "uri": "memfs:/sample-folder" }, { "uri": "vscode-vfs://github/", "name": "Repo" }]);
+        let folders = to_workspace_folders(configured.as_array().unwrap(), Path::new("/src/test.code-workspace"));
+        let found: Vec<(String, &str)> = folders.iter().map(|folder| (folder.uri().to_string(false), folder.name.as_str())).collect();
+        assert_eq!(found, [("memfs:/sample-folder".to_owned(), "sample-folder"), ("vscode-vfs://github/".to_owned(), "Repo")]);
+        assert!(folders.iter().all(|folder| folder.local_path().is_none()));
+        let opened = Workspace::folder_uri(Uri::parse("vscode-vfs://github/").unwrap());
+        assert_eq!((opened.folders[0].name.as_str(), opened.is_virtual()), ("github", true));
+        assert_eq!(Workspace::folder_uri(Uri::parse("file:///src").unwrap()), Workspace::folder(PathBuf::from("/src")));
+        let rewritten = rewrite_for_new_location(r#"{ "folders": [{ "uri": "memfs:/a" }] }"#, Path::new("/src/a.code-workspace"), Path::new("/dst/b.code-workspace"));
+        assert!(rewritten.contains(r#""uri": "memfs:/a""#), "{rewritten}");
+    }
+
+    #[test]
     fn labels_a_workspace_file_by_its_name() {
         assert_eq!(Workspace::from_file(PathBuf::from("/nonexistent/testworkspace.code-workspace")).label(), "testworkspace (Workspace)");
         assert_eq!(Workspace::folder(PathBuf::from("/src/test")).label(), "test");
@@ -375,7 +462,7 @@ mod tests {
         let file = Path::new("/nonexistent/src/test.code-workspace");
         let configured = json!([{ "path": "a" }, { "path": "/nonexistent/b", "name": "B" }, { "path": "a" }]);
         let configured = configured.as_array().unwrap();
-        let add = |path: &str, name: Option<&str>| (PathBuf::from(path), name.map(str::to_owned));
+        let add = |path: &str, name: Option<&str>| (WorkspaceFolder::file(PathBuf::from(path), String::new()), name.map(str::to_owned));
         assert_eq!(updated_folders(configured, file, &[], &[PathBuf::from("/nonexistent/B")], None), Some(vec![json!({ "path": "a" })]), "removal compares ignoring case and drops duplicates");
         assert_eq!(
             updated_folders(configured, file, &[add("/nonexistent/c", Some("C")), add("/nonexistent/src/a", None)], &[], Some(1)),
@@ -383,12 +470,16 @@ mod tests {
         );
         assert_eq!(updated_folders(configured, file, &[add("/nonexistent/src", None)], &[], Some(9)).unwrap().last(), Some(&json!({ "path": "." })));
         assert_eq!(updated_folders(&configured[..2], file, &[add("/nonexistent/src/a", None)], &[], None), None, "a folder already there is not added");
+        let memfs = (WorkspaceFolder::new(Uri::parse("memfs:/").unwrap(), String::new()), Some("MemFS".to_owned()));
+        let added = updated_folders(&configured[..1], file, std::slice::from_ref(&memfs), &[], Some(0));
+        assert_eq!(added, Some(vec![json!({ "name": "MemFS", "uri": "memfs:/" }), json!({ "path": "a" })]), "a folder of another scheme is stored by its URI");
+        assert_eq!(updated_folders(added.as_deref().unwrap(), file, &[memfs], &[], None), None, "and found there again");
         let dir = std::env::temp_dir().join(format!("vsrustium-updated-folders-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder")).unwrap();
         std::fs::write(dir.join("file.txt"), "").unwrap();
         let workspace_file = dir.join("w.code-workspace");
-        let added = |path: &str| updated_folders(&[], &workspace_file, &[add(&dir.join(path).to_string_lossy(), None)], &[], None);
-        assert_eq!((added("file.txt"), added("folder")), (None, Some(vec![json!({ "path": "folder" })])), "a file is not added, a folder is");
+        let add_path = |path: &str| updated_folders(&[], &workspace_file, &[add(&dir.join(path).to_string_lossy(), None)], &[], None);
+        assert_eq!((add_path("file.txt"), add_path("folder")), (None, Some(vec![json!({ "path": "folder" })])), "a file is not added, a folder is");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

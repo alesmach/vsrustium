@@ -124,8 +124,18 @@ impl Workbench {
                         Some(user_data) => Openable::Workspace(user_data.join("Workspaces").join(uri.path.trim_start_matches('/')).join(UNTITLED_WORKSPACE_NAME)),
                         None => return Outcome::error("Unable to open an untitled workspace without a user data folder"),
                     },
-                    // A folder of another scheme is a virtual workspace (milestone 25, port/ledger.md).
-                    _ => return Outcome::error(format!("Unable to open '{}': virtual workspaces are not supported yet", uri.to_string(false))),
+                    // A folder of another scheme opens as a virtual workspace, in this window unless `forceNewWindow`.
+                    _ if index == 0 => {
+                        let mut request = config.window_request(FilesToOpen::default());
+                        request.workspace = Some(config::workspace::Workspace::folder_uri(uri));
+                        if config.force_new_window {
+                            super::host::open_window_request(None, request, cx);
+                            return Outcome::done();
+                        }
+                        return workbench.relaunch_with(ShutdownReason::Load, request.workspace, FilesToOpen::default(), &config, window, cx);
+                    }
+                    // shortcut: a `filesToOpen` entry of another scheme is refused; open it through its provider when one is needed.
+                    _ => return Outcome::error(format!("Unable to open '{}': only files on the disk open with a folder", uri.to_string(false))),
                 });
             }
             workbench.open_window_with(openables, None, config, window, cx);

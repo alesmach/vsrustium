@@ -1862,6 +1862,25 @@ impl Workbench {
             .child(div().h(px(5.)).flex_none())
     }
 
+    /// explorerModel.ts `fetchChildren` of the folders under a root of another scheme the rows wanted: read by
+    /// its file system provider on the host thread once the host started, the tree drawn again with them.
+    fn read_provider_folders(&self, cx: &mut Context<Self>) {
+        let Some(tree) = self.folder.as_ref().filter(|_| self.host.started) else { return };
+        for (folder, resource) in tree.take_provider_reads() {
+            let read = self.host.read_dir(resource);
+            cx.spawn(async move |workbench, cx| {
+                let Ok(read) = read.await else { return };
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if let Some(tree) = &workbench.folder {
+                        tree.set_provider_children(folder, read);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     /// The folder's view with its tree, or the empty window's view.
     pub(in crate::workbench) fn folder_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> view_panes::ViewPane {
         // explorerViewlet.ts: the empty view shows while `workspaceFolderCount` is 0, in an empty workspace too.
@@ -1886,6 +1905,7 @@ impl Workbench {
         let drop_target = self.explorer.drop_target.as_ref().filter(|_| cx.has_active_drag());
         let drop_background = self.color("list.dropBackground");
         let tree_rows = tree.rows();
+        self.read_provider_folders(cx);
         // explorerViewer.ts `onDragOver`: over a compact row's folder other than its last, that name alone is the
         // drop target, without feedback on the rows.
         let segment_drop_target = drop_target.filter(|target| tree_rows.iter().any(|row| row.compressed.iter().rev().skip(1).any(|(path, _)| path == *target)));
@@ -2096,7 +2116,7 @@ impl Workbench {
                             true if mode.expand_on_double_click && !double_click => {}
                             true => tree.toggle(&path),
                             false if mode.open_on_double_click && !double_click => {}
-                            false => workbench.open_file(path.clone(), double_click, window, cx),
+                            false => workbench.open_explorer_file(path.clone(), double_click, window, cx),
                         }
                     }))
                 })
@@ -2375,6 +2395,34 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
         let host = HostSync::new(std::sync::mpsc::channel().0);
         cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
+    }
+
+    /// A root of another scheme is read through the host thread's providers when the Explorer draws it; with no
+    /// provider of its scheme it shows the provider's error, until the provider's change event reads it again.
+    #[gpui::test]
+    fn a_provider_root_is_read_off_the_main_thread_and_again_on_its_changes(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let workspace = Workspace::folder_uri(crate::uri::Uri::parse("memfs:/sample").unwrap());
+        let host = HostSync::new(std::sync::mpsc::channel().0);
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), host, cx));
+        cx.run_until_parked();
+        let unread = workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().root_error(Path::new("/sample")));
+        assert_eq!(unread, None, "not read before the host started");
+        workbench.update(cx, |workbench, cx| workbench.extension_host_activated(cx));
+        cx.run_until_parked();
+        let root_error = workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().root_error(Path::new("/sample")));
+        assert_eq!(root_error.as_deref(), Some("ENOPRO: No file system provider found for resource 'memfs:/sample'"));
+        let root_error_after = |scheme: &str, cx: &mut gpui::VisualTestContext| {
+            workbench.update(cx, |workbench, cx| workbench.provider_files_changed(scheme, Some("/sample/a.txt"), cx));
+            workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().root_error(Path::new("/sample")))
+        };
+        assert!(root_error_after("other", cx).is_some(), "another scheme's change keeps the listing");
+        assert_eq!(root_error_after("memfs", cx), None, "the provider's change forgets the listing");
+        // breadcrumbsModel.ts `_initFilePathInfo`: a resource of the folder's scheme is relative to it.
+        let segments = workbench.read_with(cx, |workbench, _| workbench.breadcrumb_file_segments("memfs", Path::new("/sample/.vscode/settings.json")));
+        assert_eq!(segments, (vec![".vscode".to_string(), "settings.json".to_string()], true, false));
     }
 
     #[gpui::test]

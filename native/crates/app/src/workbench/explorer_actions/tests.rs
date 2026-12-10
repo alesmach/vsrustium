@@ -107,6 +107,35 @@ fn dragging_a_file_onto_a_folder_moves_it_and_alt_copies(cx: &mut TestAppContext
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerViewer.ts `doHandleExplorerDrop` in a folder of a file system provider: the move goes to the provider's
+/// resources, never to the disk at the same path. With no provider (the file work runs on Disk here), it fails with
+/// the provider's error.
+#[gpui::test]
+fn dragging_in_a_provider_folder_moves_the_provider_resources(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let workspace = Workspace::folder_uri(crate::uri::Uri::parse("memfs:/sample").unwrap());
+    let host = HostSync::new(std::sync::mpsc::channel().0);
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), host, cx);
+        workbench.skip_dialogs = true;
+        workbench.folder.as_ref().unwrap().set_provider_children(PathBuf::from("/sample"), Ok(vec![("sub".into(), files::DIRECTORY), ("a.txt".into(), files::FILE)]));
+        window.focus(&workbench.explorer.focus.clone(), cx);
+        workbench
+    });
+    cx.run_until_parked();
+    // Rows are 22px from y 96 under the section header: sub, then a.txt.
+    let (sub_row, file_row) = (point(px(120.), px(107.)), point(px(120.), px(129.)));
+    cx.simulate_mouse_down(file_row, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(120.), px(118.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(sub_row, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(sub_row, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let errors = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect::<Vec<_>>());
+    assert_eq!(errors, ["ENOPRO: No file system provider found for resource 'memfs:/sample/a.txt'"]);
+}
+
 #[gpui::test]
 fn files_dropped_from_finder_copy_into_the_folder_under_the_pointer(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("explorer-import", cx);
@@ -1207,6 +1236,9 @@ fn the_context_menu_hands_a_root_its_uri(cx: &mut TestAppContext) {
     let (below, first_row) = (point(px(120.), px(500.)), point(px(120.), px(107.)));
 
     let (workbench, host, window_cx) = command_explorer(Workspace { file: None, folders: vec![vfs_folder.clone()], transient: false }, cx);
+    let enopro = format!("ENOPRO: No file system provider found for resource '{}'", vfs_folder.uri().to_string(false));
+    workbench.update(window_cx, |workbench, _| workbench.folder.as_ref().unwrap().set_provider_children(dir.clone(), Err(files::provider_error("Unavailable", enopro))));
+    window_cx.run_until_parked();
     assert_eq!(root_command_args(&workbench, &host, below, window_cx), [json!("root.cmd"), revived.clone(), json!([])], "empty space");
     assert_eq!(root_command_args(&workbench, &host, first_row, window_cx), [json!("root.cmd"), revived.clone(), json!([revived])], "the root row, selected");
 

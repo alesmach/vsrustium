@@ -105,6 +105,72 @@ impl Workbench {
         }
     }
 
+    /// `FolderConfiguration` of each folder of another scheme: its settings, tasks, launch and mcp files read
+    /// through its provider on the host thread, applied as one change. A file the provider cannot read is absent.
+    pub fn read_provider_folder_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.host.started {
+            return;
+        }
+        let folders: Vec<(PathBuf, crate::uri::Uri)> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| (folder.fs_path().to_path_buf(), folder.uri().clone())).collect();
+        for (folder, uri) in folders {
+            let reads: Vec<_> = config::service::Settings::folder_config_files()
+                .into_iter()
+                .map(|name| {
+                    let resource = files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: format!("{}/{name}", uri.path.trim_end_matches('/')), query: String::new() };
+                    (name, self.host.read_file(resource))
+                })
+                .collect();
+            cx.spawn(async move |workbench, cx| {
+                let mut files = HashMap::new();
+                for (name, read) in reads {
+                    if let Ok(Ok(bytes)) = read.await {
+                        files.insert(name, String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+                let _ = workbench.update(cx, |workbench, cx| {
+                    let before = workbench.model_creation_options();
+                    let change = workbench.settings.lock().unwrap().set_provider_folder(&folder, files);
+                    if !change.keys.is_empty() {
+                        workbench.configuration_changed(&change, before, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The host ran its eager activations: the folders of another scheme can be read through their providers once
+    /// their `onFileSystem` extensions activated (fileService.ts `activateProvider`). They activate from here, since
+    /// a file job on the host thread holds the workbench's answers an activation can wait on.
+    pub(crate) fn extension_host_activated(&mut self, cx: &mut Context<Self>) {
+        let schemes: BTreeSet<String> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.uri().scheme.clone()).collect();
+        let activations: Vec<_> = schemes.iter().map(|scheme| self.host.activate_by_event(&format!("onFileSystem:{scheme}"))).collect();
+        cx.spawn(async move |workbench, cx| {
+            futures::future::join_all(activations).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.host.started = true;
+                workbench.read_provider_folder_settings(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A provider of `scheme` came or went, or changed `path` (`None` for anything): the Explorer reads the
+    /// folders of that scheme again, and a change in a folder's configuration directory reads its settings again.
+    pub(crate) fn provider_files_changed(&mut self, scheme: &str, path: Option<&str>, cx: &mut Context<Self>) {
+        let Some(tree) = &self.folder else { return };
+        if !tree.workspace.folders.iter().any(|folder| folder.local_path().is_none() && folder.uri().scheme == scheme) {
+            return;
+        }
+        tree.forget_provider_children();
+        let in_config = |path: &str| config::service::FOLDER_CONFIG_DIRS.iter().any(|dir| path.contains(&format!("/{dir}/")));
+        if path.is_none_or(in_config) {
+            self.read_provider_folder_settings(cx);
+        }
+        cx.notify();
+    }
+
     /// Reloads the settings files that changed on disk and applies the change.
     pub fn reload_changed_settings_files(&mut self, cx: &mut Context<Self>) {
         self.reload_settings_files(None, cx);
