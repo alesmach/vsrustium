@@ -1,7 +1,7 @@
 //! The command line's paths for a window: windowsMainService.ts `open` with the CLI's `--diff`, `--merge`, `--add`,
 //! `--goto` and `--wait`, and window.ts `onOpenFiles` and `trackClosedWaitFiles` for the editors they open.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ impl CommandLine {
                 },
                 false => (arg.clone(), None, None),
             };
-            let path = cwd.join(path);
+            let path = sanitize_file_path(Path::new(&path), cwd);
             if let Err(error) = files::unc::check_unc_access(&path) {
                 eprintln!("[windows] Invalid path provided: {}, {error}", path.display());
                 continue;
@@ -90,6 +90,36 @@ impl CommandLine {
         command_line.files.wait_marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from);
         command_line
     }
+}
+
+/// extpath.ts `sanitizeFilePath`: `candidate` made absolute against `cwd`, normalized (`.` dropped, `..` resolved) and
+/// without trailing separators but the root's. A drive letter alone is its root on Windows. A leading `//` stays, as a
+/// UNC root does on Windows (a `Prefix` there), so the UNC host checks see it on every platform.
+pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
+    let joined = cwd.join(candidate);
+    let mut sanitized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(sanitized.components().next_back(), Some(Component::Normal(_))) => drop(sanitized.pop()),
+            Component::ParentDir if sanitized.has_root() => {}
+            component => sanitized.push(component),
+        }
+    }
+    if cfg!(windows) && sanitized.as_os_str().to_string_lossy().ends_with(':') {
+        sanitized.push(std::path::MAIN_SEPARATOR_STR);
+    }
+    let bytes = joined.as_os_str().as_encoded_bytes();
+    match cfg!(not(windows)) && bytes.starts_with(b"//") && !bytes.starts_with(b"///") {
+        true => [std::ffi::OsStr::new("/"), sanitized.as_os_str()].into_iter().collect::<std::ffi::OsString>().into(),
+        false => sanitized,
+    }
+}
+
+/// windowsMainService.ts `doResolveFilePath`: `sanitizeFilePath(normalize(path), cwd())`, as every path is taken that
+/// opens a window or a file.
+pub(crate) fn sanitized(path: &Path) -> PathBuf {
+    sanitize_file_path(path, &std::env::current_dir().unwrap_or_default())
 }
 
 /// window.ts `trackClosedWaitFiles`: the marker is deleted once every waited path's editors closed and none is dirty.

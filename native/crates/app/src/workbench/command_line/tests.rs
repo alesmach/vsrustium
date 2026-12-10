@@ -223,3 +223,13 @@ fn a_missing_file_opens_untitled_and_is_created_on_save(cx: &mut TestAppContext)
     run(&workbench, cx, "workbench.action.closeActiveEditor");
     assert!(!marker.exists());
 }
+
+/// extpath.ts `sanitizeFilePath`: absolute against the cwd, `path.normalize`d, without trailing separators but the root's.
+#[cfg(unix)]
+#[test]
+fn a_command_line_path_is_sanitized() {
+    let sanitized = |candidate: &str, cwd: &str| super::sanitize_file_path(Path::new(candidate), Path::new(cwd)).into_os_string().into_string().unwrap();
+    let cases = [("p/", "/home/u"), ("./p/.", "/home/u"), ("p//q/../", "/home/u"), ("/abs/p/", "/home/u"), ("..", "/home/u/q"), ("/", "/home"), ("/..", "/"), ("../..", "/a"), ("//host/share/./a/", "/")];
+    let expected = ["/home/u/p", "/home/u/p", "/home/u/p", "/abs/p", "/home/u", "/", "/", "/", "//host/share/a"];
+    assert_eq!(cases.map(|(candidate, cwd)| sanitized(candidate, cwd)), expected);
+}

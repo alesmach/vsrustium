@@ -343,3 +343,30 @@ fn a_folder_of_another_scheme_comes_back_from_the_last_session(cx: &mut TestAppC
     assert_eq!(folders, [(local.folders[0].uri().clone(), "p".into(), true), (vfs, "gone".into(), true)], "the name is `basenameOrAuthority`");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// windowsMainService.ts `doResolveFilePath` sanitizes a command line path (extpath.ts `sanitizeFilePath`): `code p/`
+/// and `code ./p/.` come to the window `code p` opened.
+#[gpui::test]
+fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("cli-sanitized");
+    for arg in ["p", "p/", "./p/."] {
+        cx.update(|cx| super::start_open_window(vec![String::new(), arg.into()], dir.clone(), false, false, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(open_workspaces(cx), [Some(local)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `doGetPathsFromLastSession` resolves each window through `doResolveFilePath`: a stored folder URI or workspace
+/// file with a trailing separator or `.` comes back sanitized.
+#[test]
+fn a_window_of_the_last_session_comes_back_on_its_sanitized_path() {
+    let (dir, local, _) = local_and_vfs("restore-sanitized");
+    std::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
+    let stored = Uri::file(&format!("{}/./", dir.join("p").display()));
+    let folder = crate::restored_request(crate::windows_state::WindowState { folder: Some(stored), ..Default::default() }).workspace.unwrap();
+    assert_eq!(folder.folders[0].uri(), local.folders[0].uri());
+    let file = crate::restored_request(crate::windows_state::WindowState { workspace: Some(dir.join("./w.code-workspace/")), ..Default::default() }).workspace.unwrap().file.unwrap();
+    assert_eq!(file.as_os_str(), dir.join("w.code-workspace").as_os_str());
+    std::fs::remove_dir_all(dir).unwrap();
+}

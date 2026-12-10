@@ -9,7 +9,7 @@ use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
 
 use super::Workbench;
-use super::command_line::{FileToOpen, FilesToOpen};
+use super::command_line::{FileToOpen, FilesToOpen, sanitized};
 use super::file_dialogs::Pick;
 use super::lifecycle::ShutdownReason;
 use crate::CliProfile;
@@ -28,7 +28,9 @@ pub enum Openable {
 }
 
 impl Openable {
+    /// `doResolveFilePath`: the sanitized path, a folder or workspace file as on disk.
     pub(super) fn of(path: PathBuf) -> Openable {
+        let path = sanitized(&path);
         let folder = files::unc::is_unc_access_allowed(&path) && path.is_dir();
         match folder || path.extension().is_some_and(|extension| extension == "code-workspace") {
             true => Openable::Workspace(path),
@@ -413,7 +415,7 @@ impl Workbench {
 }
 
 pub fn recent_openable(entry: &Value) -> Openable {
-    let path = recently_opened::path(entry).expect("picks are `file` entries");
+    let path = sanitized(&recently_opened::path(entry).expect("picks are `file` entries"));
     match recently_opened::kind(entry) {
         Some(RecentKind::File) => Openable::File(path),
         _ => Openable::Workspace(path),

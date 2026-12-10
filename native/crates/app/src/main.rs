@@ -814,9 +814,13 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
 }
 
 /// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI
-/// (`resolveOpenable`), with its empty window backup folder and its state.
+/// (`resolveOpenable`, a local one sanitized by `doResolveFilePath`), with its empty window backup folder and its state.
 fn restored_request(window: windows_state::WindowState) -> WindowRequest {
-    let workspace = window.workspace.map(Workspace::open).or_else(|| window.folder.map(Workspace::open_uri));
+    let local = |path: &Path| Workspace::open(workbench::command_line::sanitized(path));
+    let workspace = window.workspace.map(|file| local(&file)).or_else(|| window.folder.map(|folder| match folder.scheme == "file" {
+        true => local(Path::new(&folder.fs_path())),
+        false => Workspace::open_uri(folder),
+    }));
     WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }
 }
 
