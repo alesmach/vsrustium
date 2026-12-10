@@ -64,8 +64,18 @@ impl Workspace {
     /// A folder, or a workspace file when the path has the `.code-workspace` extension (`hasWorkspaceFileExtension`)
     /// or is an untitled workspace's file.
     pub fn open(path: PathBuf) -> Workspace {
+        let workspace = Workspace::unread(path);
+        match workspace.file {
+            Some(file) => Workspace::from_file(file),
+            None => workspace,
+        }
+    }
+
+    /// `open` without reading a workspace file, for a window that reads it when it opens (windowImpl.ts `reload`
+    /// resolves `config.workspace` after the vetoes).
+    pub fn unread(path: PathBuf) -> Workspace {
         match path.extension().is_some_and(|extension| extension == WORKSPACE_EXTENSION) || is_untitled_workspace(&path) {
-            true => Workspace::from_file(path),
+            true => Workspace { file: Some(path), folders: Vec::new(), transient: false },
             false => Workspace::folder(path),
         }
     }
@@ -384,6 +394,19 @@ mod tests {
         let opened = Workspace::open_uri(vfs.clone());
         assert_eq!((opened.file, opened.folders[0].uri(), opened.folders[0].name.as_str(), opened.folders[0].local_path()), (None, &vfs, "vsrustium-open-uri", None));
         assert_eq!(Workspace::open_uri(Uri::parse("vscode-vfs://github/").unwrap()).folders[0].name, "github", "no basename: the authority");
+    }
+
+    /// `unread` is `open` before the workspace file is read: the file without its folders, a folder as `open` has it.
+    #[test]
+    fn unread_leaves_the_workspace_file_to_read() {
+        let dir = std::env::temp_dir().join(format!("vsrustium-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.code-workspace");
+        std::fs::write(&file, r#"{ "folders": [{ "path": "." }], "transient": true }"#).unwrap();
+        assert_eq!((Workspace::open(file.clone()).folders.len(), Workspace::open(file.clone()).transient), (1, true));
+        assert_eq!(Workspace::unread(file.clone()), Workspace { file: Some(file), folders: Vec::new(), transient: false });
+        assert_eq!(Workspace::unread(dir.clone()), Workspace::open(dir.clone()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

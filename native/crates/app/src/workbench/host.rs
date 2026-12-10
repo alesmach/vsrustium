@@ -315,7 +315,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         match last_active.filter(|_| reuse) {
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
-                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(config::workspace::Workspace::open(path)), files, window, cx)));
+                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files, window, cx)));
             }
             None => open_command_line_window(Some(path), files.take().unwrap_or_default(), profile.clone(), cx),
         }

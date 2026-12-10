@@ -261,7 +261,7 @@ impl Workbench {
                 // one would be reused.
                 super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
             } else {
-                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::open(path)), files.take().unwrap_or_default(), &config, window, cx);
+                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files.take().unwrap_or_default(), &config, window, cx);
             }
             folder_in_new_window = true;
         }
