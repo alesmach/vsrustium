@@ -30,6 +30,7 @@ pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;
 pub(super) mod sticky_scroll_view;
 pub(super) mod tab_scroll;
+pub(super) mod tab_wrap;
 pub(super) mod text_decorations;
 pub(super) mod unchanged_regions_view;
 
@@ -68,6 +69,8 @@ const TAB_STRIP_HEIGHT: f32 = 32.;
 const SINGLE_TAB_TITLE_HEIGHT: f32 = 35.;
 /// The sticky tabs' own bar above the strip (`pinnedTabsOnSeparateRow`), measured in the reference.
 const UPPER_TAB_BAR_HEIGHT: f32 = 30.;
+/// tabs.css `.wrapping .tab`: a row of wrapped tabs, `--editor-group-tab-height` (24px) in a 2px border-block.
+const WRAPPED_TAB_ROW_HEIGHT: f32 = 28.;
 /// multiEditorTabsControl.ts `createTab`: each tab's ActionBar with its close action, one tab stop per tab.
 pub(super) const TAB_ACTIONS: &str = "editor-tab-actions";
 /// The group title's editor actions toolbar (editorTabsControl.ts `createEditorActionsToolBar`).
@@ -77,9 +80,11 @@ pub(super) const EDITOR_ACTIONS: &str = "editor-actions";
 enum TabRow {
     /// The strip connected to the editor; its first tab meets the part's rounded corner. The active tab's fill is
     /// cut where the bar scrolled it out (`clip`), with no left border at the edge of sticky tabs (`after_sticky`).
-    Main { first: bool, clip: tab_scroll::TabClip, after_sticky: bool },
-    /// The sticky tabs' bar above it (`pinnedTabsOnSeparateRow`).
-    Upper,
+    /// `wrapped`: the last row of wrapped tabs (`workbench.editor.wrapTabs`), its tabs 28px in their 2px border-block.
+    Main { first: bool, clip: tab_scroll::TabClip, after_sticky: bool, wrapped: bool },
+    /// The sticky tabs' bar above it (`pinnedTabsOnSeparateRow`), or a row of wrapped tabs above the last one
+    /// (`connected-tab-upper-row`, `wrapped`).
+    Upper { wrapped: bool, first: bool },
 }
 pub(super) const BREADCRUMBS_HEIGHT: f32 = 22.;
 /// scrollableElement.ts `HIDE_TIMEOUT`; scrollbars.css fades in over 100ms and out over 800ms.
@@ -102,18 +107,14 @@ impl Workbench {
         // A compact part has NoEditorTabsControl as `showTabs: none` has.
         let show_tabs = if self.drawing_compact_part() { "none" } else { self.editor_show_tabs() };
         let breadcrumbs = self.setting("breadcrumbs.enabled") != json!(false) && self.editor_has_breadcrumbs(editor);
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .relative()
-            .flex()
-            .flex_col()
+        let part = div().flex_1().min_w_0().min_h_0().relative().flex().flex_col();
+        self.measure_group_height(part)
             .map(|part| match show_tabs {
                 "multiple" => part.child(self.tab_strip(window, cx)),
                 "single" => part.child(self.single_editor_tab_title(self.active_text_editor_control().unwrap_or(editor), breadcrumbs, window, cx)),
                 _ => part,
             })
+            .children(self.editor_progress_bar(cx).map(|bar| bar.top(px((self.editor_title_offset(show_tabs) - 2.).max(0.)))))
             .map(|part| match editor.document().scheme.as_str() {
                 // The playground's focused snippet is the active editor; the page draws it with the others.
                 _ if self.playground_active() => part.child(self.playground_body(window, cx)),
@@ -190,6 +191,10 @@ impl Workbench {
         // multieditortabscontrol.css: .editor-actions is cursor default, its action items pointer (actionbar.css).
         // Centered above the strip's bottom border, as the tabs are.
         let actions = self.editor_title_toolbar(window, cx).map(|actions| actions.cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.)));
+        if let Some(wrap) = self.tab_wrap_rows() {
+            return self.wrapped_tab_strip(wrap, actions, window, cx);
+        }
+        let actions = actions.map(|actions| actions.relative());
         // The line under the strip (tabs-border-bottom) runs below the shoulders; the active fill covers it. Pills
         // float without it (modernUI tabs.css `--modern-ui-editor-tabs-border: transparent`).
         let connected = self.connected_editor_tabs();
@@ -215,8 +220,9 @@ impl Workbench {
             })
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
             .children(bottom_line)
-            .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, window, cx))
-            .children(actions);
+            .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, window, cx));
+        let (lower, actions) = self.measure_tab_strip(lower, actions, 0.);
+        let lower = lower.children(actions);
         if !two_bars {
             return lower;
         }
@@ -228,6 +234,17 @@ impl Workbench {
             false => upper.h(px(TAB_STRIP_HEIGHT)).bg(self.pill_tab_strip_background()).child(self.tab_bar_tabs(0..sticky_count, true, TAB_STRIP_HEIGHT, window, cx)),
         };
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
+    }
+
+    /// editorGroupView.ts `titleHeight.offset`: the height of the title's tabs, without the breadcrumbs under them.
+    fn editor_title_offset(&self, show_tabs: &str) -> f32 {
+        match show_tabs {
+            "multiple" if self.two_tab_bars() && self.connected_editor_tabs() => TAB_STRIP_HEIGHT + UPPER_TAB_BAR_HEIGHT,
+            "multiple" if self.two_tab_bars() => 2. * TAB_STRIP_HEIGHT,
+            "multiple" => self.tab_wrap_rows().map_or(TAB_STRIP_HEIGHT, |(rows, _)| self.wrapped_strip_height(rows.len())),
+            "single" => SINGLE_TAB_TITLE_HEIGHT,
+            _ => 0.,
+        }
     }
 
     /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more), drawn only with
@@ -623,26 +640,30 @@ impl Workbench {
         model.is_dirty() && !self.editor_is_saving(model)
     }
 
-    /// A tab sized to its label (tab.sizing fit): 8px before the label, 30.5px after it for the close action.
-    fn tab(&self, index: usize, active: bool, row: TabRow, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// A tab sized to its label (tab.sizing fit): 8px before the label, 30.5px after it for the close action; `cut`
+    /// to a width, the label ends in an ellipsis as a sticky shrink tab's does.
+    fn tab(&self, index: usize, active: bool, row: TabRow, cut: Option<f32>, window: &Window, cx: &mut Context<Self>) -> Div {
         let editor = &self.editors.editors[index];
-        let upper = row == TabRow::Upper;
+        let upper = matches!(row, TabRow::Upper { .. });
+        let wrapped = matches!(row, TabRow::Upper { wrapped: true, .. } | TabRow::Main { wrapped: true, .. });
         // tabs.css: a pill's 24px content sits in the tab's transparent border-block, 4px above it, 6px in the pinned
         // tabs' own bar and 2px in the bar below it (`two-tab-bars`).
         let pill_top = (!self.connected_editor_tabs()).then(|| match row {
-            TabRow::Upper => 6.,
+            // tabs.css `.wrapping .tab`: a 2px transparent border-block.
+            _ if wrapped => 2.,
+            TabRow::Upper { .. } => 6.,
             TabRow::Main { .. } if self.two_tab_bars() => 2.,
             TabRow::Main { .. } => 4.,
         });
         let pill = pill_top.is_some();
         // connectedEditorTabs.css: the upper bar's tabs are 28px high, their label and icon 2px from the top.
-        let content_top = match (pill_top, upper) {
+        let content_top = match (pill_top, upper || wrapped) {
             (Some(top), _) => top,
             (None, true) => 2.,
             (None, false) => 3.5,
         };
         // Compact sticky tabs show only the icon and no actions, shrink ones cut the label.
-        let sticky_sizing = self.sticky_tab_width(index);
+        let sticky_sizing = self.sticky_tab_width(index).or(cut);
         let compact = sticky_sizing == Some(28.);
         let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
         let action_foreground = match active {
@@ -712,7 +733,7 @@ impl Workbench {
         // A sticky shrink tab's `.monaco-icon-label` holds the name, lock and badge with 5px after them and clips them, so the
         // name gives way to the badge first (the reference shows "1, U" alone in an 80px tab).
         let (label, lock, badge) = match sticky_sizing {
-            Some(_) => (div().debug_selector(move || format!("tab-label-{index}")).flex().min_w_0().overflow_hidden().pr(px(5.)).child(label).children(lock).children(badge), None, None),
+            Some(_) => (div().debug_selector(move || format!("tab-label-{index}")).flex().min_w_0().overflow_hidden().when(cut.is_none(), |label| label.pr(px(5.))).child(label).children(lock).children(badge), None, None),
             None => (label, lock, badge),
         };
         // A dirty tab shows a filled circle where the close action goes, also when inactive, and the action itself
@@ -752,7 +773,13 @@ impl Workbench {
         let close_focused = action_bar && self.action_bar_focus(TAB_ACTIONS, &index.to_string(), cx).is_focused(window);
         // tabs.css: a pill reserves 28px for its action; multiEditorTabsControl.ts `getFitTabWidth` keeps that width
         // when the action hides, as for connected tabs.
-        let trailing = if pill { 28. } else { 30.5 };
+        // connectedEditorTabs.css widens the action padding only `:not(.wrapping)`: a wrapped last row keeps 28px, and
+        // the rows above it widen it only for a dirty or sticky tab (`.connected-tab-upper-row:is(.dirty, .sticky)`).
+        let narrow = match row {
+            TabRow::Main { wrapped, .. } => wrapped,
+            TabRow::Upper { wrapped, .. } => wrapped && !dirty && !sticky,
+        };
+        let trailing = if pill || narrow { 28. } else { 30.5 };
         let tab = div()
             .id(("tab", index))
             .relative()
@@ -806,8 +833,12 @@ impl Workbench {
             .group(tab_group.clone())
             .when(!compact, |tab| {
                 // tabs.css: a pill's `.tab-actions` is 24px wide, 2px from the tab's end, inside its border-block.
-                let (close_top, close_right) = match (pill_top, upper) {
+                let (close_top, close_right) = match (pill_top, upper || wrapped) {
                     (Some(top), _) => (top + 2., 4.),
+                    // Wrapped rows' `.tab-actions` sit nearer the end than the one-row bar's: the 28px row shrinks
+                    // `--modern-ui-connected-tab-action-inset` (offsets measured on 1.148.0).
+                    (None, true) if matches!(row, TabRow::Upper { wrapped: true, .. }) => (4., 4.),
+                    (None, true) if matches!(row, TabRow::Main { wrapped: true, .. }) => (4., 3.5),
                     (None, true) => (4., 6.5),
                     (None, false) => (5.5, 6.5),
                 };
@@ -827,7 +858,7 @@ impl Workbench {
         let radius = px(7.);
         let shoulder = |piece: Div| piece.absolute().bottom_0().size(radius).bg(surface);
         let strip_corner = || div().size_full().bg(self.tab_strip_background()).border_b_1().border_color(border);
-        let TabRow::Main { first, clip, after_sticky } = row else { unreachable!("the upper bar's tab returned above") };
+        let TabRow::Main { first, clip, after_sticky, .. } = row else { unreachable!("the upper bar's tab returned above") };
         // connectedEditorTabs.css: the first tab's top left corner is the part's, square in compact density.
         let square_corner = first && self.compact_density();
         // connectedTabClipping.ts: a fill scrolled almost out of the bar is not drawn.
@@ -837,11 +868,13 @@ impl Workbench {
         // A fill cut by the bar ends in a cap at the bar's edge, drawn over the label: at the start without its border
         // beside sticky tabs (`.connected-tab-left-clipped::before`), at the end 7px inside the bar before its shoulder
         // (`.tab-connected-overflow-edge.connected-tab-right-clipped`).
-        let fill = || div().absolute().top(px(-1.)).h(px(TAB_STRIP_HEIGHT + 1.)).bg(surface).border_t_1().border_color(border);
+        // A wrapped last row's fill starts in the tab's 2px border-block and reaches through the strip's bottom line.
+        let (fill_top, fill_height) = if wrapped { (2., WRAPPED_TAB_ROW_HEIGHT - 1.) } else { (-1., TAB_STRIP_HEIGHT + 1.) };
+        let fill = || div().absolute().top(px(fill_top)).h(px(fill_height)).bg(surface).border_t_1().border_color(border);
         // The part's `.content` clips the first tab's square top left corner to its 8px radius (connectedEditorTabs.css
         // rounds only the fill's top right). GPUI clips to rectangles only: the fill starts past the corner and a piece
         // of the clipped shape fills it.
-        let part_corner = first && !square_corner && clip.left == 0. && self.editor_groups.part == super::editor_groups::MAIN_PART && !self.editor_groups.drawing_inner_corners[0];
+        let part_corner = first && !wrapped && !square_corner && clip.left == 0. && self.editor_groups.part == super::editor_groups::MAIN_PART && !self.editor_groups.drawing_inner_corners[0];
         let content_radius = px(PART_CONTENT_RADIUS);
         div()
             .h_full()
@@ -850,11 +883,13 @@ impl Workbench {
             .when(part_corner, |tab| tab.child(div().absolute().left_0().top_0().w(content_radius).h(px(TAB_STRIP_HEIGHT)).bg(surface).rounded_tl(content_radius)))
             .child(
                 fill()
-                    .left(px(if part_corner { PART_CONTENT_RADIUS } else { clip.left }))
+                    // connectedEditorTabs.css: a wrapped row's first active fill reaches into the strip's 2px padding.
+                    .left(px(if part_corner { PART_CONTENT_RADIUS } else if first && wrapped { -2. } else { clip.left }))
                     .right(px(clip.right))
                     .border_r_1()
                     .rounded_tr(radius)
-                    .when(!square_corner && !part_corner, |fill| fill.rounded_tl(radius)),
+                    // connectedEditorTabs.css `.tab.last-in-row + .tab.active`: a wrapped row's first fill is square.
+                    .when(!square_corner && !part_corner && !(first && wrapped), |fill| fill.rounded_tl(radius)),
             )
             .when_some(self.theme.color("tab.activeBorder"), |tab, color| tab.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
             // The first tab meets the part's own rounded corner, so it has no left shoulder; nor has one at the bar's start.
@@ -901,15 +936,13 @@ impl Workbench {
     fn shows_tab_divider(&self, index: usize, active: bool, row: TabRow) -> bool {
         if !self.connected_editor_tabs() {
             let first = match row {
-                TabRow::Main { first, .. } => first,
-                TabRow::Upper => index == 0,
+                TabRow::Main { first, .. } | TabRow::Upper { first, .. } => first,
             };
             return !first && !self.theme.kind.is_high_contrast();
         }
         let first = match row {
-            TabRow::Main { first, .. } => first,
-            TabRow::Upper if self.theme.kind.is_high_contrast() => return false,
-            TabRow::Upper => index == 0,
+            TabRow::Upper { .. } if self.theme.kind.is_high_contrast() => return false,
+            TabRow::Main { first, .. } | TabRow::Upper { first, .. } => first,
         };
         !active && !first && self.editors.active_index() != Some(index - 1)
     }
@@ -2365,7 +2398,7 @@ impl Workbench {
                     if self.stop_rendering_line_after.is_some_and(|limit| selection.head.column > limit) {
                         continue;
                     }
-                    let x = layout.cursor_x(selection.head.column, editor.head_past_injections(cursor_index)) * char_width;
+                    let x = layout.cursor_x(selection.head.column, editor.drawn_past_injections(cursor_index)) * char_width;
                     if block_cursor {
                         // viewCursor.ts block: one char wide (a tab too), the char under it in `editorCursor.background`,
                         // else the caret color's opposite (viewCursors.ts).

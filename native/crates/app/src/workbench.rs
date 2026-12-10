@@ -65,6 +65,7 @@ mod dialogs;
 mod lifecycle;
 mod editor_commands;
 mod editor_menus;
+mod add_tab;
 mod editor_options;
 mod side_by_side_editor;
 mod editor_type_picker;
@@ -162,6 +163,7 @@ mod part_grid;
 mod part_view;
 mod zen_mode;
 mod activity;
+mod editor_progress;
 mod centered_layout;
 pub mod output_actions;
 mod output_view;
@@ -592,6 +594,7 @@ pub struct Workbench {
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
+    editor_progress: editor_progress::EditorProgress,
     centered_layout: centered_layout::CenteredLayout,
     side_by_side_splits: side_by_side_editor::SideBySideSplits,
     editor_type_picker: editor_type_picker::EditorTypePicker,
@@ -974,6 +977,7 @@ impl Workbench {
             part_views: HashMap::new(),
             zen_mode: Default::default(),
             activities: Default::default(),
+            editor_progress: Default::default(),
             centered_layout: Default::default(),
             side_by_side_splits: Default::default(),
             editor_type_picker: Default::default(),
@@ -1034,6 +1038,7 @@ impl Workbench {
         workbench.register_scm_repositories_commands();
         workbench.register_scm_actions();
         workbench.register_text_file_commands();
+        workbench.register_add_tab_commands();
         workbench.register_save_conflict_commands();
         workbench.register_cancel_operation_command();
         workbench.register_large_file_commands();
@@ -1166,6 +1171,7 @@ impl Workbench {
         workbench.register_auxiliary_window_commands();
         workbench.register_debug_commands();
         workbench.register_debug_console_commands();
+        workbench.register_repl_suggest_commands();
         workbench.register_breakpoint_widget_commands();
         workbench.register_testing_commands();
         workbench.register_testing_peek_commands();
