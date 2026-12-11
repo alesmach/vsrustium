@@ -5,7 +5,7 @@
 <h1 align="center">VSRustium</h1>
 
 <p align="center">
-  VS Code, rebuilt in Rust.
+  Visual Studio Code, rebuilt in Rust
 </p>
 
 <p align="center">
