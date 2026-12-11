@@ -380,6 +380,11 @@ impl Workbench {
             .child(graph_canvas(self.resolve_paths(&paths), Some(circle), SWIMLANE_WIDTH * (lanes + 1) as f32))
             .child(label)
             .child(div().flex_none().ml(px(4.)).flex().gap(px(4.)).children(badges))
+            .child(self.hover_target(
+                gpui::SharedString::from(format!("scm-history-item-hover-{handle}-{}", history_item.id)),
+                history_item_hover(history_item),
+                HoverOptions::history_item(),
+            ))
     }
 
     /// `HistoryItemRenderer._renderBadge`: the ref's color as background, the count, the icon and the name.
@@ -750,6 +755,15 @@ fn graph_discs(view_model: &HistoryItemViewModel) -> Vec<(f32, Option<ColorId>)>
 mod ref_picker;
 
 pub use ref_picker::RefPicker;
+
+/// scmHistory.ts `toHistoryItemHoverContent` without the injected references: the message, or the tooltip the provider
+/// gives (git's hover.ts `getHistoryItemHover`: author, message, short stats, commands, each section trusted by itself).
+fn history_item_hover(item: &HistoryItem) -> HoverContent {
+    match &item.tooltip {
+        Some(tooltip) => HoverContent::Markdown(tooltip.clone()),
+        None => HoverContent::Text(item.message.clone()),
+    }
+}
 
 #[cfg(test)]
 mod tests;
